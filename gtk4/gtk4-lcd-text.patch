@@ -1,0 +1,418 @@
+Optional LCD (subpixel) text for GSK's Vulkan and GL renderers.
+Inactive unless GTK_LCD_TEXT=rgb or GTK_LCD_TEXT=bgr is set.
+
+--- a/gsk/gpu/gskgpublendop.c
++++ b/gsk/gpu/gskgpublendop.c
+@@ -55,6 +55,9 @@
+       case GSK_GPU_BLEND_MASK_INV_ALPHA:
+         gsk_gpu_print_string (string, "mask-inv-alpha");
+         break;
++      case GSK_GPU_BLEND_COMPONENT_ALPHA:
++        gsk_gpu_print_string (string, "component-alpha");
++        break;
+       default:
+         g_assert_not_reached ();
+         break;
+@@ -123,6 +126,12 @@
+         glEnable (GL_BLEND);
+         glBlendFunc (GL_ONE_MINUS_DST_ALPHA, GL_SRC1_ALPHA);
+         break;
++
++      case GSK_GPU_BLEND_COMPONENT_ALPHA:
++        glEnable (GL_BLEND);
++        glBlendFuncSeparate (GL_ONE, GL_ONE_MINUS_SRC1_COLOR,
++                             GL_ONE, GL_ONE_MINUS_SRC1_ALPHA);
++        break;
+       
+       default:
+         g_assert_not_reached ();
+--- a/gsk/gpu/gskgpucachedglyph.c
++++ b/gsk/gpu/gskgpucachedglyph.c
+@@ -92,6 +92,7 @@
+ {
+   PangoFont *font;
+   PangoGlyph glyph;
++  gboolean lcd;
+ } DrawGlyph;
+ 
+ static void
+@@ -104,8 +105,8 @@
+ }
+ 
+ static void
+-draw_glyph (gpointer  data,
+-            cairo_t  *cr)
++draw_glyph_plain (gpointer  data,
++                  cairo_t  *cr)
+ {
+   DrawGlyph *dg = (DrawGlyph *) data;
+   PangoRectangle ink_rect = { 0, };
+@@ -130,6 +131,72 @@
+                                  });
+ }
+ 
++/* cairo only does LCD text on opaque surfaces, so draw white on black
++ * there and use the result as coverage */
++static void
++draw_glyph_lcd (gpointer  data,
++                cairo_t  *cr)
++{
++  cairo_surface_t *target = cairo_get_target (cr);
++  cairo_surface_t *surface;
++  cairo_t *cr2;
++  int width, height, src_stride, dest_stride;
++  double x, y;
++  const guchar *src;
++  guchar *dest;
++
++  width = cairo_image_surface_get_width (target);
++  height = cairo_image_surface_get_height (target);
++  surface = cairo_image_surface_create (CAIRO_FORMAT_RGB24, width, height);
++  cairo_surface_get_device_scale (target, &x, &y);
++  cairo_surface_set_device_scale (surface, x, y);
++  cairo_surface_get_device_offset (target, &x, &y);
++  cairo_surface_set_device_offset (surface, x, y);
++
++  cr2 = cairo_create (surface);
++  draw_glyph_plain (data, cr2);
++  cairo_destroy (cr2);
++
++  cairo_surface_flush (surface);
++  cairo_surface_flush (target);
++  src = cairo_image_surface_get_data (surface);
++  dest = cairo_image_surface_get_data (target);
++  if (src && dest)
++    {
++      src_stride = cairo_image_surface_get_stride (surface);
++      dest_stride = cairo_image_surface_get_stride (target);
++
++      for (int i = 0; i < height; i++)
++        {
++          const guint32 *s = (const guint32 *) (src + (gsize) i * src_stride);
++          guint32 *d = (guint32 *) (dest + (gsize) i * dest_stride);
++
++          for (int j = 0; j < width; j++)
++            {
++              guint32 rgb = s[j] & 0xffffff;
++              guint32 sum = (rgb >> 16) + ((rgb >> 8) & 0xff) + (rgb & 0xff);
++
++              d[j] = rgb | (((sum + 1) / 3) << 24);
++            }
++        }
++      cairo_surface_mark_dirty (target);
++    }
++
++  cairo_surface_destroy (surface);
++}
++
++static void
++draw_glyph (gpointer  data,
++            cairo_t  *cr)
++{
++  DrawGlyph *dg = (DrawGlyph *) data;
++
++  if (dg->lcd)
++    draw_glyph_lcd (data, cr);
++  else
++    draw_glyph_plain (data, cr);
++}
++
+ static void
+ draw_glyph_print (gpointer  data,
+                   GString  *string)
+@@ -184,7 +251,8 @@
+       return cache->image;
+     }
+ 
+-  scaled_font = gsk_reload_font (font, scale, CAIRO_HINT_METRICS_DEFAULT, CAIRO_HINT_STYLE_DEFAULT, CAIRO_ANTIALIAS_DEFAULT);
++  scaled_font = gsk_reload_font (font, scale, CAIRO_HINT_METRICS_DEFAULT, CAIRO_HINT_STYLE_DEFAULT,
++                                 (flags & GSK_GPU_GLYPH_LCD) ? CAIRO_ANTIALIAS_SUBPIXEL : CAIRO_ANTIALIAS_DEFAULT);
+ 
+   subpixel_x = (flags & 3) / 4.f;
+   subpixel_y = ((flags >> 2) & 3) / 4.f;
+@@ -199,6 +267,13 @@
+   rect.size.height = ceil ((ink_rect.y + ink_rect.height) * 1.0 / PANGO_SCALE + subpixel_y) - origin.y;
+   padding = 1;
+ 
++  /* room for the LCD filter */
++  if (flags & GSK_GPU_GLYPH_LCD)
++    {
++      origin.x -= 1;
++      rect.size.width += 2;
++    }
++
+   cache = gsk_gpu_cached_new_from_atlas (self,
+                                          &GSK_GPU_CACHED_GLYPH_CLASS,
+                                          rect.size.width + 2 * padding,
+@@ -245,7 +320,8 @@
+                                 draw_glyph_print,
+                                 g_memdup2 (&(DrawGlyph) {
+                                   .font = g_object_ref (scaled_font),
+-                                  .glyph = glyph
++                                  .glyph = glyph,
++                                  .lcd = (flags & GSK_GPU_GLYPH_LCD) != 0
+                                 }, sizeof (DrawGlyph)),
+                                 draw_glyph_free);
+ 
+--- a/gsk/gpu/gskgpucachedglyphprivate.h
++++ b/gsk/gpu/gskgpucachedglyphprivate.h
+@@ -13,7 +13,8 @@
+   GSK_GPU_GLYPH_X_OFFSET_3 = 0x3,
+   GSK_GPU_GLYPH_Y_OFFSET_1 = 0x4,
+   GSK_GPU_GLYPH_Y_OFFSET_2 = 0x8,
+-  GSK_GPU_GLYPH_Y_OFFSET_3 = 0xC
++  GSK_GPU_GLYPH_Y_OFFSET_3 = 0xC,
++  GSK_GPU_GLYPH_LCD        = 0x10
+ } GskGpuGlyphLookupFlags;
+ 
+ void                    gsk_gpu_cached_glyph_init_cache                 (GskGpuCache            *cache);
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -30,6 +30,7 @@
+ #include "gskgpuframeprivate.h"
+ #include "gskgpuglobalsopprivate.h"
+ #include "gskgpuimageprivate.h"
++#include "gskgpulcdglyphopprivate.h"
+ #include "gskgpulineargradientopprivate.h"
+ #include "gskgpumaskopprivate.h"
+ #include "gskgpumipmapopprivate.h"
+@@ -2621,6 +2622,8 @@
+   const GdkColor *color;
+   GdkColorState *acs;
+   GdkColor color2;
++  GskGpuRenderPassBlendStorage blend_storage;
++  gboolean lcd;
+ 
+   if (gsk_gpu_render_pass_has_opacity (self) &&
+       gsk_text_node_has_color_glyphs (node))
+@@ -2660,6 +2663,19 @@
+       flags_mask = 15;
+     }
+ 
++  /* Subpixel text needs a pixel-aligned, untransformed and opaque target.
++   * Offscreens are usually transparent, so they get grayscale text. */
++  lcd = gsk_get_lcd_text_order () != CAIRO_SUBPIXEL_ORDER_DEFAULT &&
++        gsk_gpu_frame_should_optimize (self->frame, GSK_GPU_OPTIMIZE_DUAL_BLEND) &&
++        self->pass_type != GSK_RENDER_PASS_OFFSCREEN &&
++        self->blend == GSK_GPU_BLEND_OVER &&
++        self->clip_mask == NULL &&
++        self->modelview == NULL &&
++        self->scale.width == self->scale.height &&
++        !gsk_text_node_has_color_glyphs (node);
++  if (lcd)
++    gsk_gpu_render_pass_push_blend (self, GSK_GPU_BLEND_COMPONENT_ALPHA, &blend_storage);
++
+   for (guint i = 0; i < num_glyphs; i++)
+     {
+       GskGpuImage *image;
+@@ -2673,6 +2689,8 @@
+       glyph_origin.x = floorf (glyph_origin.x * align_scale_x + 0.5f);
+       glyph_origin.y = floorf (glyph_origin.y * align_scale_y + 0.5f);
+       flags = (((int) glyph_origin.x & 3) | (((int) glyph_origin.y & 3) << 2)) & flags_mask;
++      if (lcd)
++        flags |= GSK_GPU_GLYPH_LCD;
+       glyph_origin.x = glyph_origin.x / align_scale_x - self->offset.x;
+       glyph_origin.y = glyph_origin.y / align_scale_y - self->offset.y;
+ 
+@@ -2705,6 +2723,15 @@
+                                 image,
+                                 GSK_GPU_SAMPLER_DEFAULT,
+                                 &glyph_tex_rect);
++          else if (lcd)
++            gsk_gpu_lcd_glyph_op (self,
++                                  self->ccs,
++                                  acs,
++                                  &glyph_bounds,
++                                  image,
++                                  GSK_GPU_SAMPLER_DEFAULT,
++                                  &glyph_tex_rect,
++                                  &color2);
+           else
+             gsk_gpu_colorize_op (self,
+                                  self->ccs,
+@@ -2719,6 +2746,9 @@
+       offset.x += glyphs[i].geometry.width / pango_scale;
+     }
+ 
++  if (lcd)
++    gsk_gpu_render_pass_pop_blend (self, &blend_storage);
++
+   gdk_color_finish (&color2);
+ }
+ 
+--- a/gsk/gpu/gskgputypesprivate.h
++++ b/gsk/gpu/gskgputypesprivate.h
+@@ -78,6 +78,7 @@
+   GSK_GPU_BLEND_MASK_ONE,
+   GSK_GPU_BLEND_MASK_ALPHA,
+   GSK_GPU_BLEND_MASK_INV_ALPHA,
++  GSK_GPU_BLEND_COMPONENT_ALPHA,
+ } GskGpuBlend;
+ 
+ /* We only need this for the final VkImageLayout, but don't tell anyone */
+--- a/gsk/gpu/gskvulkanpipeline.c
++++ b/gsk/gpu/gskvulkanpipeline.c
+@@ -131,6 +131,19 @@
+                     | VK_COLOR_COMPONENT_G_BIT
+                     | VK_COLOR_COMPONENT_B_BIT
+   },
++  [GSK_GPU_BLEND_COMPONENT_ALPHA] = {
++    .blendEnable = VK_TRUE,
++    .colorBlendOp = VK_BLEND_OP_ADD,
++    .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
++    .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR,
++    .alphaBlendOp = VK_BLEND_OP_ADD,
++    .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
++    .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA,
++    .colorWriteMask = VK_COLOR_COMPONENT_A_BIT
++                    | VK_COLOR_COMPONENT_R_BIT
++                    | VK_COLOR_COMPONENT_G_BIT
++                    | VK_COLOR_COMPONENT_B_BIT
++  },
+ };
+ 
+ static void
+--- a/gsk/gpu/shaders/gskgpulcdglyph.glsl
++++ b/gsk/gpu/shaders/gskgpulcdglyph.glsl
+@@ -0,0 +1,57 @@
++#ifdef GSK_PREAMBLE
++textures = 1;
++var_name = "gsk_gpu_lcd_glyph";
++struct_name = "GskGpuLcdGlyph";
++dual_blend = true;
++
++graphene_rect_t bounds;
++graphene_rect_t tex_rect;
++GdkColor color;
++
++#endif /* GSK_PREAMBLE */
++
++#include "gskgpulcdglyphinstance.glsl"
++
++PASS(0) vec2 _pos;
++PASS_FLAT(1) Rect _bounds;
++PASS_FLAT(2) vec4 _color;
++PASS(3) vec2 _tex_coord;
++
++
++#ifdef GSK_VERTEX_SHADER
++
++void
++run (out vec2 pos)
++{
++  Rect b = rect_from_gsk (in_bounds);
++  
++  pos = rect_get_position (b);
++
++  _pos = pos;
++  _bounds = b;
++  _color = output_color_from_alt (in_color);
++  _tex_coord = rect_get_coord (rect_from_gsk (in_tex_rect), pos);
++}
++
++#endif
++
++
++
++#ifdef GSK_FRAGMENT_SHADER
++
++/* The texture holds one coverage value per subpixel in rgb and their
++ * average in alpha. Must be used with GSK_GPU_BLEND_COMPONENT_ALPHA.
++ */
++void
++run (out vec4 color,
++     out vec4 mask_color,
++     out vec2 position)
++{
++  vec4 coverage = texture (GSK_TEXTURE0, _tex_coord) * rect_coverage (_bounds, _pos);
++
++  color = _color * coverage;
++  mask_color = _color.a * coverage;
++  position = _pos;
++}
++
++#endif
+--- a/gsk/gpu/shaders/meson.build
++++ b/gsk/gpu/shaders/meson.build
+@@ -28,6 +28,7 @@
+   'gskgpuconvertcicp.glsl',
+   'gskgpucrossfade.glsl',
+   'gskgpudisplacement.glsl',
++  'gskgpulcdglyph.glsl',
+   'gskgpulineargradient.glsl',
+   'gskgpumask.glsl',
+   'gskgpuradialgradient.glsl',
+--- a/gsk/gskprivate.c
++++ b/gsk/gskprivate.c
+@@ -26,6 +26,35 @@
+ }
+ 
+ /*< private >
++ * gsk_get_lcd_text_order:
++ *
++ * Returns the subpixel order for LCD text, as given by the GTK_LCD_TEXT
++ * environment variable ("rgb" or "bgr").
++ *
++ * Returns: the order, or CAIRO_SUBPIXEL_ORDER_DEFAULT if LCD text is off
++ */
++cairo_subpixel_order_t
++gsk_get_lcd_text_order (void)
++{
++  static gsize order = 0;
++
++  if (g_once_init_enter (&order))
++    {
++      const char *env = g_getenv ("GTK_LCD_TEXT");
++      cairo_subpixel_order_t value = CAIRO_SUBPIXEL_ORDER_DEFAULT;
++
++      if (g_strcmp0 (env, "rgb") == 0)
++        value = CAIRO_SUBPIXEL_ORDER_RGB;
++      else if (g_strcmp0 (env, "bgr") == 0)
++        value = CAIRO_SUBPIXEL_ORDER_BGR;
++
++      g_once_init_leave (&order, value + 1);
++    }
++
++  return order - 1;
++}
++
++/*< private >
+  * gsk_reload_font:
+  * @font: a `PangoFont`
+  * @scale: the scale to apply
+@@ -106,7 +135,10 @@
+   cairo_font_options_set_hint_metrics (options, hint_metrics);
+   cairo_font_options_set_hint_style (options, hint_style);
+   cairo_font_options_set_antialias (options, antialias);
+-  cairo_font_options_set_subpixel_order (options, CAIRO_SUBPIXEL_ORDER_DEFAULT);
++  cairo_font_options_set_subpixel_order (options,
++                                         antialias == CAIRO_ANTIALIAS_SUBPIXEL
++                                         ? gsk_get_lcd_text_order ()
++                                         : CAIRO_SUBPIXEL_ORDER_DEFAULT);
+ 
+   if (G_UNLIKELY (context == NULL))
+     context = pango_context_new ();
+--- a/gsk/gskprivate.h
++++ b/gsk/gskprivate.h
+@@ -8,6 +8,8 @@
+ 
+ void       gsk_ensure_resources  (void);
+ 
++cairo_subpixel_order_t gsk_get_lcd_text_order (void);
++
+ PangoFont *gsk_reload_font (PangoFont            *font,
+                             float                 scale,
+                             cairo_hint_metrics_t  hint_metrics,
+--- a/gsk/gsktextnode.c
++++ b/gsk/gsktextnode.c
+@@ -284,6 +284,10 @@
+                  pango_units_to_float (ink_rect.width),
+                  pango_units_to_float (ink_rect.height));
+ 
++  /* the LCD filter spreads the ink to the neighbour pixels */
++  if (gsk_get_lcd_text_order () != CAIRO_SUBPIXEL_ORDER_DEFAULT)
++    graphene_rect_inset (&node->bounds, -1, 0);
++
+   return node;
+ }
+ 

@@ -1,0 +1,3228 @@
+Infinality for FreeType 2.14: port of the infinality-ultimate patch set.
+Inactive unless INFINALITY_FT (or INFINALITY_FT_*) is set.
+
+--- old/include/freetype/internal/ftinf.h
++++ new/include/freetype/internal/ftinf.h
+@@ -0,0 +1,101 @@
++/****************************************************************************
++ *
++ * ftinf.h
++ *
++ *   Infinality rendering styles (specification).
++ *
++ *   Port of the Infinality / infinality-ultimate patch set to current
++ *   FreeType.  Everything here is inactive unless the environment variable
++ *   `INFINALITY_FT` (or one of `INFINALITY_FT_*`) is set; without it the
++ *   library renders exactly like upstream.
++ *
++ */
++
++#ifndef FTINF_H_
++#define FTINF_H_
++
++#include <freetype/freetype.h>
++#include "compiler-macros.h"
++
++FT_BEGIN_HEADER
++
++#define FT_INF_MAX_PPEM  100
++
++  typedef struct  FT_Inf_StyleRec_
++  {
++    const char*  name;
++
++    int  autohint_horizontal_stem_darken_strength;
++    int  autohint_increase_glyph_heights;
++    int  autohint_snap_stem_height;
++    int  autohint_vertical_stem_darken_strength;
++    int  bold_embolden_x_value;
++    int  bold_embolden_y_value;
++    int  brightness;
++    int  chromeos_style_sharpening_strength;
++    int  contrast;
++    int  filter_params[6];           /* the first one is an `on' flag */
++    int  fringe_filter_strength;
++    int  gamma_correction[2];        /* ppem limit, gamma in percent  */
++    int  global_embolden_x_value;
++    int  global_embolden_y_value;
++    int  grayscale_filter_strength;
++    int  stem_alignment_strength;
++    int  stem_darkening_autofit;
++    int  stem_darkening_cff;
++    int  stem_fitting_strength;
++    int  stem_snapping_sliding_scale;
++    int  use_known_settings_on_selected_fonts;
++    int  use_various_tweaks;
++    int  windows_style_sharpening_strength;
++    int  no_grayscale;               /* leave grayscale rendering alone */
++
++  } FT_Inf_StyleRec;
++
++  typedef const FT_Inf_StyleRec*  FT_Inf_Style;
++
++
++  /* per-font overrides, looked up by family name and ppem */
++  typedef struct  FT_Inf_StemRec_
++  {
++    int      stem_width;             /* -1: unknown */
++    int      stem_scaling;           /* -1: unknown */
++    int      m;                      /* -1: unknown */
++    int      stem_translating;
++    int      stem_translating_only;  /* -1024: unknown */
++    FT_Bool  use_100;
++    FT_Bool  edge_detection;
++    FT_Bool  bearing_correction;
++
++  } FT_Inf_StemRec;
++
++
++  /* Return the active style, or NULL if Infinality is off. */
++  FT_BASE( FT_Inf_Style )
++  FT_Infinality_Style( void );
++
++  FT_BASE( void )
++  FT_Infinality_Stem_Values( const char*      family,
++                             int              ppem,
++                             FT_Bool          use_known,
++                             FT_Inf_StemRec*  values );
++
++  /* in units of 1/300 */
++  FT_BASE( void )
++  FT_Infinality_Brightness_Contrast( const char*  family,
++                                     int          ppem,
++                                     int*         brightness,
++                                     int*         contrast );
++
++  /* case-insensitive `strstr'; `needle' must be lowercase */
++  FT_BASE( FT_Bool )
++  FT_Infinality_Contains( const char*  haystack,
++                          const char*  needle );
++
++
++FT_END_HEADER
++
++#endif /* FTINF_H_ */
++
++
++/* END */
+--- old/include/freetype/internal/ftobjs.h
++++ new/include/freetype/internal/ftobjs.h
+@@ -444,6 +444,9 @@
+ 
+     FT_Int32        load_flags;
+ 
++    /* the standard stem width if auto-hinted, for Infinality */
++    FT_Pos          infinality_width;
++
+   } FT_GlyphSlot_InternalRec;
+ 
+ 
+--- old/src/autofit/afhints.h
++++ new/src/autofit/afhints.h
+@@ -364,6 +364,8 @@
+                                     /* implementations         */
+     AF_StyleMetrics  metrics;
+ 
++    FT_Pos           infinality_width; /* standard stem width, or 0 */
++
+     /* Some arrays to avoid allocation penalty.           */
+     /* The `embedded' structure must be the last element! */
+     struct
+--- old/src/autofit/aflatin.c
++++ new/src/autofit/aflatin.c
+@@ -22,6 +22,7 @@
+ #include "afglobal.h"
+ #include "aflatin.h"
+ #include "aferrors.h"
++#include <freetype/internal/ftinf.h>
+ #include "afadjust.h"
+ 
+ 
+@@ -1243,6 +1244,15 @@
+              ppem >= AF_PROP_INCREASE_X_HEIGHT_MIN )
+           threshold = 52;
+ 
++        if ( ppem > 5 && ppem < 15 )
++        {
++          FT_Inf_Style  style = FT_Infinality_Style();
++
++
++          if ( style && style->autohint_increase_glyph_heights )
++            threshold = 52;
++        }
++
+         fitted = ( scaled + threshold ) & ~63;
+ 
+         if ( scaled != fitted )
+@@ -1356,6 +1366,12 @@
+ 
+     if ( dim == AF_DIMENSION_VERT )
+     {
++      /* Infinality also aligns tall blue zones and */
++      /* rounds overshoots to avoid blurry edges    */
++      FT_Bool  sharp = FT_BOOL( FT_Infinality_Style() != NULL );
++      FT_Pos   limit = sharp ? 256 : 48;
++
++
+ #ifdef FT_DEBUG_LEVEL_TRACE
+       if ( axis->blue_count )
+         FT_TRACE5(( "blue zones (style `%s')\n",
+@@ -1377,7 +1393,7 @@
+ 
+         /* a blue zone is only active if it is less than 3/4 pixels tall */
+         dist = FT_MulFix( blue->ref.org - blue->shoot.org, scale );
+-        if ( dist <= 48 && dist >= -48 )
++        if ( dist <= limit && dist >= -limit )
+         {
+ #if 0
+           FT_Pos  delta1;
+@@ -1429,6 +1445,8 @@
+ 
+           blue->ref.fit   = FT_PIX_ROUND( blue->ref.cur );
+           blue->shoot.fit = blue->ref.fit - delta2;
++          if ( sharp )
++            blue->shoot.fit = FT_PIX_ROUND( blue->shoot.fit );
+ 
+ #endif
+ 
+@@ -3963,6 +3981,70 @@
+   /* There is a lot of voodoo in this function; changing the hard-coded  */
+   /* parameters influence the whole hinting process.                     */
+ 
++  /* The stem width that Infinality prefers, in full pixels. */
++  static FT_Pos
++  af_latin_infinality_width( AF_LatinMetrics  metrics,
++                             AF_LatinAxis     axis,
++                             FT_Pos           width )
++  {
++    FT_Face  face = metrics->root.scaler.face;
++    FT_UInt  ppem = face->size->metrics.x_ppem;
++    FT_Pos   dist = af_latin_snap_width( axis->widths,
++                                         axis->width_count,
++                                         width );
++    FT_Pos   std  = axis->widths[0].cur;
++
++
++    if ( ppem > 9                    &&
++         std > 52                    &&
++         FT_ABS( std - dist ) < 32   )
++    {
++      const char*  name = face->style_name;
++
++
++      if ( std < 88 )
++        dist = 64;
++      else if ( FT_Infinality_Contains( name, "regular" )       ||
++                FT_Infinality_Contains( name, "book" )          ||
++                FT_Infinality_Contains( name, "medium" )        ||
++                ( name && ( !ft_strcmp( name, "Italic" )      ||
++                            !ft_strcmp( name, "Oblique" )     ) ) )
++      {
++        if ( std < 160 )
++          dist = 128;
++        else if ( std < 240 )
++          dist = 190;
++        else
++          dist &= ~63;
++      }
++      else
++      {
++        /* bold fonts have other thresholds */
++        if ( std < 108 )
++          dist = 64;
++        else if ( std < 160 )
++          dist = 128;
++        else if ( std < 222 )
++          dist = 190;
++        else if ( std < 288 )
++          dist = 254;
++        else
++          dist = ( dist + 16 ) & ~63;
++      }
++    }
++
++    if ( dist < 52 )
++    {
++      if ( ppem >= 9 )
++        dist = 64;
++      else if ( dist < 32 )
++        dist = 32;
++    }
++
++    return dist;
++  }
++
++
+   static FT_Pos
+   af_latin_compute_stem_width( AF_GlyphHints  hints,
+                                AF_Dimension   dim,
+@@ -3976,7 +4058,40 @@
+     FT_Pos           dist     = width;
+     FT_Int           sign     = 0;
+     FT_Int           vertical = ( dim == AF_DIMENSION_VERT );
++    FT_Inf_Style     style    = FT_Infinality_Style();
++
++
++    if ( style && style->autohint_snap_stem_height > 0         &&
++         axis->width_count > 0                                 &&
++         !( vertical ? AF_LATIN_HINTS_DO_VERT_SNAP( hints )
++                     : AF_LATIN_HINTS_DO_HORZ_SNAP( hints ) )  )
++    {
++      FT_UInt  ppem     = metrics->root.scaler.face->size->metrics.x_ppem;
++      FT_Int   strength = style->autohint_snap_stem_height;
++      FT_Pos   factor   = FT_MIN( axis->standard_width, 100 );
++      FT_Pos   minimum  = ppem >= 9 ? 52 : 32;
++
+ 
++      dist = FT_ABS( width );
++
++      if ( axis->widths[0].cur > 42 )
++        dist = ( dist * ( 100 - strength ) +
++                 af_latin_infinality_width( metrics, axis, dist ) *
++                   strength ) / 100;
++
++      if ( dist < minimum )
++        dist += ( minimum - dist ) * factor / 100;
++
++      if ( axis->standard_width > 100 )
++      {
++        if ( ppem >= 11 && dist < 64 )
++          dist = 64;
++        else if ( ppem >= 9 && dist < 52 )
++          dist = 52;
++      }
++
++      return width < 0 ? -dist : dist;
++    }
+ 
+     if ( !AF_LATIN_HINTS_DO_STEM_ADJUST( hints ) ||
+          axis->extra_light                       )
+@@ -5066,6 +5181,10 @@
+       }
+     }
+ 
++    if ( metrics->axis[AF_DIMENSION_HORZ].width_count )
++      hints->infinality_width =
++        metrics->axis[AF_DIMENSION_HORZ].widths[0].cur;
++
+     af_glyph_hints_save( hints, outline );
+ 
+   Exit:
+--- old/src/autofit/afloader.c
++++ new/src/autofit/afloader.c
+@@ -406,6 +406,7 @@
+ 
+       /* now load the slot image into the auto-outline */
+       /* and run the automatic hinting process         */
++      hints->infinality_width = 0;
+       if ( writing_system_class->style_hints_apply )
+       {
+         error = writing_system_class->style_hints_apply(
+@@ -570,6 +571,9 @@
+       slot->format  = FT_GLYPH_FORMAT_OUTLINE;
+     }
+ 
++    /* a composite or recursive load may have reset it */
++    slot_internal->infinality_width = hints->infinality_width;
++
+   Exit:
+     return error;
+   }
+--- old/src/autofit/afmodule.c
++++ new/src/autofit/afmodule.c
+@@ -19,6 +19,7 @@
+ #include "afglobal.h"
+ #include "afmodule.h"
+ #include "afloader.h"
++#include <freetype/internal/ftinf.h>
+ #include "aferrors.h"
+ 
+ #ifdef FT_DEBUG_AUTOFIT
+@@ -401,7 +402,13 @@
+ 
+     module->fallback_style    = AF_STYLE_FALLBACK;
+     module->default_script    = AF_SCRIPT_DEFAULT;
+-    module->no_stem_darkening = TRUE;
++    {
++      FT_Inf_Style  style = FT_Infinality_Style();
++
++
++      module->no_stem_darkening =
++        FT_BOOL( !( style && style->stem_darkening_autofit ) );
++    }
+ 
+     module->darken_params[0]  = CFF_CONFIG_OPTION_DARKENING_PARAMETER_X1;
+     module->darken_params[1]  = CFF_CONFIG_OPTION_DARKENING_PARAMETER_Y1;
+--- old/src/base/ftbase.c
++++ new/src/base/ftbase.c
+@@ -25,6 +25,7 @@
+ #include "ftfntfmt.c"
+ #include "ftgloadr.c"
+ #include "fthash.c"
++#include "ftinf.c"
+ #include "ftlcdfil.c"
+ #include "ftmac.c"
+ #include "ftobjs.c"
+--- old/src/base/ftinf.c
++++ new/src/base/ftinf.c
+@@ -0,0 +1,968 @@
++/****************************************************************************
++ *
++ * ftinf.c
++ *
++ *   Infinality rendering styles (body).
++ *
++ *   The style and font tables come from the infinality-ultimate patch set
++ *   by Infinality, bohoomil, and contributors.
++ *
++ */
++
++#include <freetype/internal/ftobjs.h>
++#include <freetype/internal/ftdebug.h>
++#include <freetype/internal/ftinf.h>
++#include FT_CONFIG_STANDARD_LIBRARY_H
++
++#define on     1
++#define end    ( -128 )
++#define sw2pv  18              /* from this ppem on, stems get wider */
++#define maxp   FT_INF_MAX_PPEM
++
++  typedef signed char  inf_pv; /* ppem or value */
++
++  /* each array starts with an `on' flag */
++  typedef struct  Inf_RuleRec_
++  {
++    const char*  name;
++
++    inf_pv  always_use_100[8];
++    inf_pv  bearing_correction[8];
++    inf_pv  brightness[8];
++    inf_pv  contrast[8];
++    inf_pv  edge_detection[8];
++    inf_pv  m[8];
++    inf_pv  stem_scaling[10];
++    inf_pv  stem_translating[8];
++    inf_pv  stem_translating_only[14];
++    inf_pv  stem_widths[8];    /* terminated by `maxp' */
++
++  } Inf_RuleRec;
++
++
++  static const Inf_RuleRec  inf_rules[] =
++  {
++    {
++      .name = "---"
++    },
++    {
++      .name = "andale mono",
++      .always_use_100 = { on, 0, maxp, end },
++      .stem_scaling = { on, 11, 1, end },
++      .stem_widths = { on, 10, 21, maxp }
++    },
++    {
++      .name = "arial narrow",
++      .stem_widths = { on, 10, 21, maxp }
++    },
++    {
++      .name = "arial unicode ms",
++      .always_use_100 = { on, 0, maxp, end },
++      .stem_translating = { on, 11, 32, end },
++      .stem_translating_only = { on, 10, 16, 8, 32, 9, 32, end }
++    },
++    {
++      .name = "arial",
++      .always_use_100 = { on, 0, maxp, end },
++      .edge_detection = { on, 11, 11, 13, 13, end },
++      .stem_translating = { on, 11, 32, end },
++      .stem_translating_only = { on, 10, 16, 8, 32, 9, 32, 16, -24, end }
++    },
++    {
++      .name = "arimo",
++      .always_use_100 = { on, 0, maxp, end },
++      .stem_translating = { on, 11, 32, end },
++      .stem_translating_only = { on, 10, 8, 8, 32, 9, 32, end }
++    },
++    {
++      .name = "baskerville",
++      .brightness = { on, 0, -20, end },
++      .contrast = { on, 0, 25, end }
++    },
++    {
++      .name = "bitstream vera sans mono",
++      .always_use_100 = { on, 0, maxp, end }
++    },
++    {
++      .name = "bitstream vera sans",
++      .always_use_100 = { on, 10, 14, 16, 17, end },
++      .m = { on, 12, 0, end },
++      .stem_scaling = { on, 12, 1, end },
++      .stem_translating_only = { on, 8, 16, end }
++    },
++    {
++      .name = "calibri",
++      .always_use_100 = { on, 23, maxp, end },
++      .stem_scaling = { on, 15, 1, 17, 1, 18, 1, end },
++      .stem_translating_only = { on, 10, 16, 15, 0, end },
++      .stem_widths = { on, 1, 10, 19, maxp }
++    },
++    {
++      .name = "candara",
++      .stem_scaling = { on, 14, 1, 17, 1, end },
++      .stem_translating_only = { on, 10, 16, end }
++    },
++    {
++      .name = "cantarell",
++      .stem_translating_only = { on, 11, 0, 12, 0, end },
++      .stem_widths = { on, 10, 22, maxp }
++    },
++    {
++      .name = "canwell",
++      .stem_scaling = { on, 13, 0, end }
++    },
++    {
++      .name = "century gothic",
++      .stem_widths = { on, 10, 22, maxp }
++    },
++    {
++      .name = "comfortaa",
++      .stem_widths = { on, 10, 19, 22, maxp },
++      .stem_scaling = { on, 11, 0, end }
++    },
++    {
++      .name = "consolas",
++      .always_use_100 = { on, 0, maxp, end },
++      .stem_translating_only = { on, 8, 32, 9, 32, end },
++      .stem_widths = { on, 10, 20, maxp },
++      .stem_scaling = { on, 11, 1, end }
++    },
++    {
++      .name = "corbel",
++      .stem_translating_only = { on, 10, 16, end },
++      .stem_widths = { on, 10, 21, maxp }
++    },
++    {
++      .name = "courier new",
++      .always_use_100 = { on, 12, 12, end },
++      .edge_detection = { on, 10, 12, end },
++      .m = { on, 13, 1, 14, 1, end }
++    },
++    {
++      .name = "courier",
++      .always_use_100 = { on, 0, maxp, end },
++      .m = { on, 13, 1, 14, 1, end },
++      .stem_translating_only = { on, 13, 16, 15, 0, end }
++    },
++    {
++      .name = "cousine",
++      .always_use_100 = { on, 0, maxp, end }
++    },
++    {
++      .name = "dejavu sans mono",
++      .always_use_100 = { on, 0, maxp, end },
++      .stem_translating_only = { on, 7, 16, 8, 32, 9, 16, end }
++    },
++    {
++      .name = "dejavu sans",
++      .always_use_100 = { on, 10, 14, 16, 17, end },
++      .m = { on, 12, 0, end },
++      .stem_scaling = { on, 12, 1, end },
++      .stem_translating_only = { on, 8, 16, 15, -20, end }
++    },
++    {
++      .name = "droid sans mono",
++      .m = { on, 12, 0, end }
++    },
++    {
++      .name = "droid sans",
++      .always_use_100 = { on, 12, 12, 15, 15, end },
++      .stem_translating_only = { on, 8, 16, 9, 16, end }
++    },
++    {
++      .name = "essential pragmatapro",
++      .always_use_100 = { on, 0, maxp, end },
++      .m = { on, 13, 0, 14, 0, end }
++    },
++    {
++      .name = "freemono",
++      .always_use_100 = { on, 0, maxp, end }
++    },
++    {
++      .name = "freesans",
++      .always_use_100 = { on, 0, maxp, end },
++      .edge_detection = { on, 11, 11, 13, 13, end },
++      .stem_scaling = { on, 16, 0, end },
++      .stem_translating = { on, 11, 32, end },
++      .stem_translating_only = { on, 10, 16, 9, 8, end }
++    },
++    {
++      .name = "freeserif",
++      .stem_scaling = { on, 13, 1, 17, 1, end }
++    },
++    {
++      .name = "futura",
++      .stem_widths = { on, 10, 14, sw2pv, maxp }
++    },
++    {
++      .name = "garamond",
++      .brightness = { on, 0, -20, end },
++      .contrast = { on, 0, 25, end }
++    },
++    {
++      .name = "georgia",
++      .stem_translating_only = { on, 13, 16, 14, 16, 15, 0, end }
++    },
++    {
++      .name = "gill sans",
++      .stem_widths = { on, 10, 17, sw2pv, maxp }
++    },
++    {
++      .name = "helvetica cy",
++      .stem_widths = { on, 10, 23, maxp }
++    },
++    {
++      .name = "inconsolata",
++      .stem_scaling = { on, 12, 1, 15, 1, end },
++      .stem_translating_only = { on, 10, 24, 9, 32, end },
++      .stem_widths = { on, 10, 23, maxp }
++    },
++    {
++      .name = "liberation mono",
++      .always_use_100 = { on, 0, maxp, end }
++    },
++    {
++      .name = "liberation sans narrow",
++      .stem_widths = { on, 10, 22, maxp }
++    },
++    {
++      .name = "liberation sans",
++      .edge_detection = { on, 11, 11, end },
++      .stem_translating = { on, 11, 32, end },
++      .stem_translating_only = { on, 10, 8, 8, 32, 9, 32, end },
++      .stem_widths = { on, 10, 19, maxp }
++    },
++    {
++      .name = "lucida console",
++      .always_use_100 = { on, 0, maxp, end }
++    },
++    {
++      .name = "lucida grande",
++      .stem_scaling = { on, 13, 1, end },
++      .stem_translating_only = { on, 13, 24, 14, 24, 8, 16, 9, 16, end },
++      .stem_widths = { on, 10, 16, sw2pv, maxp }
++    },
++    {
++      .name = "lucida sans unicode",
++      .stem_translating_only = { on, 13, 24, 14, 24, 8, 16, 9, 16, end },
++      .stem_widths = { on, 10, 16, sw2pv, maxp }
++    },
++    {
++      .name = "luxi sans",
++      .always_use_100 = { on, 13, 13, end },
++      .stem_widths = { on, 10, 17, sw2pv, maxp }
++    },
++    {
++      .name = "microsoft sans serif",
++      .always_use_100 = { on, 0, maxp, end },
++      .stem_translating_only = { on, 10, 16, 8, 32, 9, 32, end }
++    },
++    {
++      .name = "monaco",
++      .always_use_100 = { on, 0, maxp, end }
++    },
++    {
++      .name = "myriad pro",
++      .stem_scaling = { on, 14, 1, 17, 1, end },
++      .stem_translating_only = { on, 10, 16, 11, 0, 9, 16, end }
++    },
++    {
++      .name = "nina",
++      .stem_scaling = { on, 11, 0, 12, 0, 13, 0, end }
++    },
++    {
++      .name = "open sans",
++      .stem_translating_only = { on, 10, 16, 9, 16, end },
++      .stem_widths = { on, 10, 20, maxp }
++    },
++    {
++      .name = "optima",
++      .brightness = { on, 0, -20, end },
++      .contrast = { on, 0, 25, end },
++      .stem_scaling = { on, 17, 1, end },
++      .stem_translating_only = { on, 10, 0, 11, 0, 12, 0, end }
++    },
++    {
++      .name = "palatino linotype",
++      .edge_detection = { on, 0, 100, end }
++    },
++    {
++      .name = "pragmata",
++      .always_use_100 = { on, 0, maxp, end }
++    },
++    {
++      .name = "raleway",
++      .stem_scaling = { on, 15, 0, end }
++    },
++    {
++      .name = "rokkitt",
++      .stem_widths = { on, 10, 21, maxp }
++    },
++    {
++      .name = "samba",
++      .stem_scaling = { on, 11, 0, end }
++    },
++    {
++      .name = "segoe ui",
++      .always_use_100 = { on, 11, 12, 14, 14, end },
++      .stem_translating_only = { on, 10, 0, 7, 32, 8, 16, 9, 24, end },
++      .stem_widths = { on, 10, 23, maxp }
++    },
++    {
++      .name = "tahoma",
++      .always_use_100 = { on, 11, 11, 14, maxp, end },
++      .edge_detection = { on, 11, 11, end },
++      .stem_translating = { on, 11, 32, end },
++      .stem_translating_only = { on, 7, 32, 8, 32, 9, 32, end }
++    },
++    {
++      .name = "times new roman",
++      .always_use_100 = { on, 14, 14, 16, 16, end },
++      .bearing_correction = { 0, 100, end },
++      .stem_scaling = { on, 17, 1, end },
++      .stem_translating_only = { on, 17, 8, end }
++    },
++    {
++      .name = "trebuchet ms",
++      .always_use_100 = { on, 13, 13, end },
++      .stem_scaling = { on, 13, 0, 17, 0, 20, 1, end },
++      .stem_translating_only = { on, 10, 16, 11, 0, 8, 32, 9, 32, end },
++      .stem_widths = { on, 10, 17, sw2pv, maxp }
++    },
++    {
++      .name = "ubuntu",
++      .always_use_100 = { on, 12, 13, 15, 15, end }
++    },
++    {
++      .name = "verdana",
++      .always_use_100 = { on, 0, 14, 16, maxp, end },
++      .stem_scaling = { on, 12, 1, 15, 1, end },
++      .stem_translating_only = { on, 8, 16, 15, 16, 14, 32, 18, 32, 19, 24, end }
++    }
++  };
++
++
++  static const FT_Inf_StyleRec  inf_styles[] =
++  {
++    {
++      .name = "classic",
++      .autohint_snap_stem_height = 100,
++      .filter_params = { 1, 6, 25, 38, 25, 6 },
++      .gamma_correction = { 0, 100 },
++      .use_various_tweaks = 1
++    },
++    {
++      .name = "custom",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .filter_params = { 1, 8, 24, 48, 24, 8 },
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 75,
++      .stem_fitting_strength = 50,
++      .stem_snapping_sliding_scale = 30,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1
++    },
++    {
++      .name = "infinality",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .filter_params = { 1, 11, 22, 38, 22, 11 },
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 25,
++      .stem_fitting_strength = 25,
++      .stem_snapping_sliding_scale = 40,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 5
++    },
++    {
++      .name = "ipad",
++      .filter_params = { 1, 0, 0, 100, 0, 0 },
++      .gamma_correction = { 1000, 80 },
++      .grayscale_filter_strength = 100
++    },
++    {
++      .name = "linux",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .filter_params = { 1, 6, 25, 44, 25, 6 },
++      .gamma_correction = { 0, 100 },
++      .use_various_tweaks = 1
++    },
++    {
++      .name = "nudge",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .filter_params = { 1, 11, 22, 38, 22, 11 },
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 25,
++      .stem_fitting_strength = 15,
++      .stem_snapping_sliding_scale = 30,
++      .use_various_tweaks = 1
++    },
++    {
++      .name = "osx",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_vertical_stem_darken_strength = 25,
++      .bold_embolden_x_value = 16,
++      .brightness = 10,
++      .contrast = 20,
++      .filter_params = { 1, 3, 32, 38, 32, 3 },
++      .gamma_correction = { 1000, 80 },
++      .global_embolden_y_value = 8,
++      .grayscale_filter_strength = 25
++    },
++    {
++      .name = "push",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .filter_params = { 1, 11, 22, 38, 22, 11 },
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 75,
++      .stem_fitting_strength = 50,
++      .stem_snapping_sliding_scale = 30,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1
++    },
++    {
++      .name = "sharpened",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .filter_params = { 1, 11, 22, 38, 22, 11 },
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 25,
++      .stem_fitting_strength = 25,
++      .stem_snapping_sliding_scale = 40,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 65
++    },
++    {
++      .name = "shove",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .filter_params = { 1, 11, 22, 38, 22, 11 },
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 100,
++      .stem_fitting_strength = 100,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1
++    },
++    {
++      .name = "ubuntu",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_vertical_stem_darken_strength = 25,
++      .brightness = -10,
++      .contrast = 15,
++      .filter_params = { 1, 11, 22, 38, 22, 11 },
++      .gamma_correction = { 1000, 80 },
++      .use_various_tweaks = 1
++    },
++    {
++      .name = "ultimate1",
++      .filter_params = { 1, 4, 22, 38, 22, 4 },
++      .fringe_filter_strength = 25,
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 15,
++      .stem_fitting_strength = 15,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 25,
++      .stem_darkening_cff = 1
++    },
++    {
++      .name = "ultimate2",
++      .filter_params = { 1, 6, 22, 36, 22, 6 },
++      .fringe_filter_strength = 25,
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 15,
++      .stem_fitting_strength = 15,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 25,
++      .stem_darkening_cff = 1
++    },
++    {
++      .name = "ultimate3",
++      .filter_params = { 1, 8, 24, 36, 24, 8 },
++      .fringe_filter_strength = 25,
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 15,
++      .stem_fitting_strength = 15,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 25,
++      .stem_darkening_cff = 1
++    },
++    {
++      .name = "ultimate4",
++      .filter_params = { 1, 10, 25, 37, 25, 10 },
++      .fringe_filter_strength = 25,
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 15,
++      .stem_fitting_strength = 15,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 25,
++      .stem_darkening_cff = 1
++    },
++    {
++      .name = "ultimate5",
++      .filter_params = { 1, 12, 28, 42, 28, 12 },
++      .fringe_filter_strength = 25,
++      .gamma_correction = { 0, 100 },
++      .stem_alignment_strength = 15,
++      .stem_fitting_strength = 15,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 25,
++      .stem_darkening_cff = 1
++    },
++    {
++      .name = "vanilla",
++      .filter_params = { 1, 6, 25, 38, 25, 6 },
++      .gamma_correction = { 0, 100 }
++    },
++    {
++      .name = "windows7",
++      .filter_params = { 1, 20, 25, 42, 25, 6 },
++      .fringe_filter_strength = 100,
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_vertical_stem_darken_strength = 25,
++      .windows_style_sharpening_strength = 65,
++      .gamma_correction = { 1000, 120 },
++      .brightness = 10,
++      .contrast = 20,
++      .use_various_tweaks = 1,
++      .autohint_snap_stem_height = 100,
++      .use_known_settings_on_selected_fonts = 1
++    },
++    {
++      .name = "windows7light",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .contrast = 20,
++      .filter_params = { 1, 20, 25, 38, 25, 5 },
++      .fringe_filter_strength = 100,
++      .gamma_correction = { 1000, 160 },
++      .stem_snapping_sliding_scale = 30,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 100
++    },
++    {
++      .name = "windowsxp",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .brightness = 10,
++      .contrast = 20,
++      .filter_params = { 1, 6, 25, 44, 25, 6 },
++      .fringe_filter_strength = 100,
++      .gamma_correction = { 1000, 120 },
++      .stem_alignment_strength = 15,
++      .stem_fitting_strength = 15,
++      .stem_snapping_sliding_scale = 30,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 65
++    },
++    {
++      .name = "windowsxplight",
++      .autohint_horizontal_stem_darken_strength = 10,
++      .autohint_snap_stem_height = 100,
++      .autohint_vertical_stem_darken_strength = 25,
++      .brightness = 20,
++      .contrast = 30,
++      .filter_params = { 1, 6, 25, 44, 25, 6 },
++      .fringe_filter_strength = 100,
++      .gamma_correction = { 1000, 120 },
++      .stem_alignment_strength = 15,
++      .stem_fitting_strength = 15,
++      .stem_snapping_sliding_scale = 30,
++      .use_known_settings_on_selected_fonts = 1,
++      .use_various_tweaks = 1,
++      .windows_style_sharpening_strength = 65
++    }
++  };
++
++
++  static int
++  inf_lower( int  c )
++  {
++    return c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c;
++  }
++
++
++  static FT_Bool
++  inf_equal( const char*  a,
++             const char*  b )
++  {
++    while ( *a && inf_lower( *a ) == inf_lower( *b ) )
++    {
++      a++;
++      b++;
++    }
++
++    return FT_BOOL( inf_lower( *a ) == inf_lower( *b ) );
++  }
++
++
++  FT_BASE_DEF( FT_Bool )
++  FT_Infinality_Contains( const char*  haystack,
++                          const char*  needle )
++  {
++    if ( !haystack )
++      return FALSE;
++
++    for ( ; *haystack; haystack++ )
++    {
++      const char*  h = haystack;
++      const char*  n = needle;
++
++
++      while ( *n && inf_lower( *h ) == *n )
++      {
++        h++;
++        n++;
++      }
++
++      if ( !*n )
++        return TRUE;
++    }
++
++    return FALSE;
++  }
++
++
++  static const Inf_RuleRec*
++  inf_find_rule( const char*  family )
++  {
++    size_t  i;
++
++
++    if ( family )
++      for ( i = 0; i < sizeof ( inf_rules ) / sizeof ( inf_rules[0] ); i++ )
++        if ( inf_equal( family, inf_rules[i].name ) )
++          return inf_rules + i;
++
++    return NULL;
++  }
++
++
++  /* look up the value for `ppem' in a list of (ppem, value) pairs; */
++  /* if `wildcard' is set, a ppem of zero matches every size        */
++  static FT_Bool
++  inf_pair( const inf_pv*  list,
++            int            ppem,
++            FT_Bool        wildcard,
++            int*           value )
++  {
++    int  i;
++
++
++    if ( list[0] == on )
++      for ( i = 1; list[i] != end; i += 2 )
++        if ( ppem == list[i] || ( wildcard && list[i] == 0 ) )
++        {
++          *value = list[i + 1];
++          return TRUE;
++        }
++
++    return FALSE;
++  }
++
++
++  /* check whether `ppem' is in a list of (first, last) ranges */
++  static FT_Bool
++  inf_range( const inf_pv*  list,
++             int            ppem )
++  {
++    int  i;
++
++
++    if ( list[0] == on )
++      for ( i = 1; list[i] != end; i += 2 )
++        if ( ppem >= list[i] && ppem <= list[i + 1] )
++          return TRUE;
++
++    return FALSE;
++  }
++
++
++  FT_BASE_DEF( void )
++  FT_Infinality_Stem_Values( const char*      family,
++                             int              ppem,
++                             FT_Bool          use_known,
++                             FT_Inf_StemRec*  values )
++  {
++    const Inf_RuleRec*  r;
++    int                 i;
++
++
++    values->stem_width            = -1;
++    values->stem_scaling          = -1;
++    values->m                     = -1;
++    values->stem_translating      = 0;
++    values->stem_translating_only = -1024;
++    values->use_100               = FALSE;
++    values->edge_detection        = FALSE;
++    values->bearing_correction    = TRUE;
++
++    if ( !use_known || ( r = inf_find_rule( family ) ) == NULL )
++      return;
++
++    if ( r->stem_widths[0] == on )
++      for ( i = 1; r->stem_widths[i] != maxp; i++ )
++        if ( ppem < r->stem_widths[i] )
++        {
++          values->stem_width = i - 1;
++          break;
++        }
++
++    inf_pair( r->stem_scaling, ppem, FALSE, &values->stem_scaling );
++    inf_pair( r->m, ppem, FALSE, &values->m );
++    inf_pair( r->stem_translating, ppem, TRUE, &values->stem_translating );
++    inf_pair( r->stem_translating_only, ppem, TRUE,
++              &values->stem_translating_only );
++
++    values->use_100            = inf_range( r->always_use_100, ppem );
++    values->edge_detection     = inf_range( r->edge_detection, ppem );
++    values->bearing_correction = !inf_range( r->bearing_correction, ppem );
++  }
++
++
++  FT_BASE_DEF( void )
++  FT_Infinality_Brightness_Contrast( const char*  family,
++                                     int          ppem,
++                                     int*         brightness,
++                                     int*         contrast )
++  {
++    const Inf_RuleRec*  r = inf_find_rule( family );
++
++
++    *brightness = 0;
++    *contrast   = 0;
++
++    if ( r )
++    {
++      inf_pair( r->brightness, ppem, TRUE, brightness );
++      inf_pair( r->contrast, ppem, TRUE, contrast );
++    }
++  }
++
++
++#define INF_PREFIX  "INFINALITY_FT_"
++
++  /* parse up to `count' integers; return the number of integers found */
++  static int
++  inf_ints( const char*  s,
++            int*         values,
++            int          count )
++  {
++    int  n;
++
++
++    for ( n = 0; n < count; n++ )
++    {
++      char*  stop;
++      long   v = ft_strtol( s, &stop, 10 );
++
++
++      if ( stop == s )
++        break;
++
++      values[n] = v < -100000L ? -100000 : v > 100000L ? 100000 : (int)v;
++
++      /* skip fractions, which old configurations use for the gamma */
++      s = stop;
++      if ( *s == '.' )
++        for ( s++; *s >= '0' && *s <= '9'; s++ )
++          ;
++      while ( *s == ' ' || *s == ',' )
++        s++;
++    }
++
++    return n;
++  }
++
++
++  static FT_Bool
++  inf_env_int( const char*  name,
++               int          min,
++               int          max,
++               int*         value )
++  {
++    const char*  s = ft_getenv( name );
++    int          v;
++
++
++    if ( !s )
++      return FALSE;
++
++    if ( inf_equal( s, "true" ) || inf_equal( s, "yes" ) ||
++         inf_equal( s, "on" )                            )
++      v = 1;
++    else if ( inf_equal( s, "false" ) || inf_equal( s, "no" ) ||
++              inf_equal( s, "off" )                           )
++      v = 0;
++    else if ( inf_ints( s, &v, 1 ) != 1 )
++      return FALSE;
++
++    *value = v < min ? min : v > max ? max : v;
++    return TRUE;
++  }
++
++
++  /* return FALSE if Infinality is off */
++  static FT_Bool
++  inf_load_style( FT_Inf_StyleRec*  st )
++  {
++    const char*  s      = ft_getenv( "INFINALITY_FT" );
++    FT_Bool      active = FALSE;
++    size_t       i;
++
++
++    if ( s && ( inf_equal( s, "disabled" ) || inf_equal( s, "off" )  ||
++                inf_equal( s, "stock" )    || inf_equal( s, "none" ) ) )
++      return FALSE;
++
++    ft_memset( st, 0, sizeof ( *st ) );
++    st->gamma_correction[1] = 100;
++
++    if ( s && *s )
++    {
++      const FT_Inf_StyleRec*  found = NULL;
++
++
++      for ( i = 0; i < sizeof ( inf_styles ) / sizeof ( inf_styles[0] ); i++ )
++      {
++        if ( inf_equal( s, inf_styles[i].name ) )
++          found = inf_styles + i;
++        /* the default for unknown names */
++        if ( !found && inf_equal( "ultimate3", inf_styles[i].name ) )
++          *st = inf_styles[i];
++      }
++      if ( found )
++        *st = *found;
++
++      active = TRUE;
++    }
++
++#define INF_INT( env, field, min, max )                       \
++          active |= inf_env_int( INF_PREFIX env, min, max,    \
++                                 &st->field )
++
++    INF_INT( "AUTOHINT_HORIZONTAL_STEM_DARKEN_STRENGTH",
++             autohint_horizontal_stem_darken_strength, 0, 100 );
++    INF_INT( "AUTOHINT_INCREASE_GLYPH_HEIGHTS",
++             autohint_increase_glyph_heights, 0, 1 );
++    INF_INT( "AUTOHINT_SNAP_STEM_HEIGHT", autohint_snap_stem_height, 0, 100 );
++    INF_INT( "AUTOHINT_VERTICAL_STEM_DARKEN_STRENGTH",
++             autohint_vertical_stem_darken_strength, 0, 100 );
++    INF_INT( "BOLD_EMBOLDEN_X_VALUE", bold_embolden_x_value, -128, 128 );
++    INF_INT( "BOLD_EMBOLDEN_Y_VALUE", bold_embolden_y_value, -128, 128 );
++    INF_INT( "BRIGHTNESS", brightness, -100, 100 );
++    INF_INT( "CHROMEOS_STYLE_SHARPENING_STRENGTH",
++             chromeos_style_sharpening_strength, 0, 100 );
++    INF_INT( "CONTRAST", contrast, -100, 100 );
++    INF_INT( "FRINGE_FILTER_STRENGTH", fringe_filter_strength, 0, 100 );
++    INF_INT( "GLOBAL_EMBOLDEN_X_VALUE", global_embolden_x_value, -128, 128 );
++    INF_INT( "GLOBAL_EMBOLDEN_Y_VALUE", global_embolden_y_value, -128, 128 );
++    INF_INT( "GRAYSCALE_FILTER_STRENGTH", grayscale_filter_strength, 0, 100 );
++    INF_INT( "NO_GRAYSCALE", no_grayscale, 0, 1 );
++    INF_INT( "STEM_ALIGNMENT_STRENGTH", stem_alignment_strength, 0, 100 );
++    INF_INT( "STEM_DARKENING_AUTOFIT", stem_darkening_autofit, 0, 1 );
++    INF_INT( "STEM_DARKENING_CFF", stem_darkening_cff, 0, 1 );
++    INF_INT( "STEM_FITTING_STRENGTH", stem_fitting_strength, 0, 100 );
++    INF_INT( "STEM_SNAPPING_SLIDING_SCALE",
++             stem_snapping_sliding_scale, 0, maxp );
++    INF_INT( "USE_KNOWN_SETTINGS_ON_SELECTED_FONTS",
++             use_known_settings_on_selected_fonts, 0, 1 );
++    INF_INT( "USE_VARIOUS_TWEAKS", use_various_tweaks, 0, 1 );
++    INF_INT( "WINDOWS_STYLE_SHARPENING_STRENGTH",
++             windows_style_sharpening_strength, 0, 100 );
++
++#undef INF_INT
++
++    if ( st->stem_snapping_sliding_scale > 0  &&
++         st->stem_snapping_sliding_scale < 11 )
++      st->stem_snapping_sliding_scale = 11;
++
++    s = ft_getenv( INF_PREFIX "GAMMA_CORRECTION" );
++    if ( s )
++    {
++      int  v[2];
++
++
++      if ( inf_ints( s, v, 2 ) == 2 )
++      {
++        st->gamma_correction[0] = v[0] < 0 ? 0 : v[0];
++        st->gamma_correction[1] = v[1] < 10 ? 10 : v[1] > 1000 ? 1000 : v[1];
++        active                  = TRUE;
++      }
++    }
++
++    s = ft_getenv( INF_PREFIX "FILTER_PARAMS" );
++    if ( s )
++    {
++      int  v[5];
++      int  n;
++
++
++      if ( inf_ints( s, v, 5 ) == 5 )
++      {
++        st->filter_params[0] = on;
++        for ( n = 0; n < 5; n++ )
++          st->filter_params[n + 1] = v[n] < 0 ? 0 : v[n] > 100 ? 100 : v[n];
++        active = TRUE;
++      }
++    }
++
++    return active;
++  }
++
++
++  FT_BASE_DEF( FT_Inf_Style )
++  FT_Infinality_Style( void )
++  {
++    /* The environment is read once; threads that lose the race wait. */
++    enum { INF_NEW, INF_BUSY, INF_OFF, INF_ON };
++
++    static FT_Inf_StyleRec  style;
++    static int              state = INF_NEW;
++
++    int  s = __atomic_load_n( &state, __ATOMIC_ACQUIRE );
++
++
++    if ( s < INF_OFF )
++    {
++      int  expected = INF_NEW;
++
++
++      if ( __atomic_compare_exchange_n( &state, &expected, INF_BUSY, 0,
++                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ) )
++      {
++        s = inf_load_style( &style ) ? INF_ON : INF_OFF;
++        __atomic_store_n( &state, s, __ATOMIC_RELEASE );
++      }
++      else
++        while ( ( s = __atomic_load_n( &state,
++                                       __ATOMIC_ACQUIRE ) ) < INF_OFF )
++          ;
++    }
++
++    return s == INF_ON ? &style : NULL;
++  }
++
++#undef on
++#undef end
++#undef sw2pv
++#undef maxp
++
++
++/* END */
+--- old/src/base/ftlcdfil.c
++++ new/src/base/ftlcdfil.c
+@@ -21,6 +21,7 @@
+ #include <freetype/ftlcdfil.h>
+ #include <freetype/ftimage.h>
+ #include <freetype/internal/ftobjs.h>
++#include <freetype/internal/ftinf.h>
+ 
+ 
+ #ifdef FT_CONFIG_OPTION_SUBPIXEL_RENDERING
+@@ -92,6 +93,21 @@
+       ft_memcpy( library->lcd_weights,
+                  default_weights,
+                  FT_LCD_FILTER_FIVE_TAPS );
++      {
++        FT_Inf_Style  style = FT_Infinality_Style();
++
++
++        /* the weights of the style are in percent */
++        if ( style && style->filter_params[0] )
++        {
++          int  n;
++
++
++          for ( n = 0; n < FT_LCD_FILTER_FIVE_TAPS; n++ )
++            library->lcd_weights[n] =
++              (FT_Byte)( ( style->filter_params[n + 1] * 255 + 50 ) / 100 );
++        }
++      }
+       break;
+ 
+     case FT_LCD_FILTER_LIGHT:
+--- old/src/base/ftobjs.c
++++ new/src/base/ftobjs.c
+@@ -23,6 +23,7 @@
+ 
+ #include <freetype/internal/ftvalid.h>
+ #include <freetype/internal/ftobjs.h>
++#include <freetype/internal/ftinf.h>
+ #include <freetype/internal/ftdebug.h>
+ #include <freetype/internal/ftrfork.h>
+ #include <freetype/internal/ftstream.h>
+@@ -1017,6 +1018,8 @@
+       }
+     }
+ 
++    slot->internal->infinality_width = 0;
++
+     if ( autohint )
+     {
+       FT_AutoHinter_Interface  hinting;
+@@ -1052,6 +1055,17 @@
+       {
+         FT_Face_Internal  internal        = face->internal;
+         FT_Int            transform_flags = internal->transform_flags;
++        FT_Int32          hint_flags      = load_flags;
++        FT_Inf_Style      style           = FT_Infinality_Style();
++
++
++        /* Infinality prefers vertical hinting only */
++        if ( style && style->use_various_tweaks            &&
++             FT_LOAD_TARGET_MODE( load_flags ) !=
++               FT_RENDER_MODE_MONO                         &&
++             !( load_flags & FT_LOAD_MONOCHROME )          )
++          hint_flags = ( load_flags & ~FT_LOAD_TARGET_( 15 ) ) |
++                       FT_LOAD_TARGET_LIGHT;
+ 
+ 
+         /* since the auto-hinter calls FT_Load_Glyph by itself, */
+@@ -1063,7 +1077,7 @@
+ 
+         error   = hinting->load_glyph( (FT_AutoHinter)hinter,
+                                        slot, face->size,
+-                                       glyph_index, load_flags );
++                                       glyph_index, hint_flags );
+ 
+         internal->transform_flags = transform_flags;
+       }
+--- old/src/base/rules.mk
++++ new/src/base/rules.mk
+@@ -44,6 +44,7 @@
+             $(BASE_DIR)/ftfntfmt.c \
+             $(BASE_DIR)/ftgloadr.c \
+             $(BASE_DIR)/fthash.c   \
++            $(BASE_DIR)/ftinf.c    \
+             $(BASE_DIR)/ftlcdfil.c \
+             $(BASE_DIR)/ftobjs.c   \
+             $(BASE_DIR)/ftoutln.c  \
+--- old/src/cff/cffobjs.c
++++ new/src/cff/cffobjs.c
+@@ -17,6 +17,7 @@
+ 
+ 
+ #include <freetype/internal/ftdebug.h>
++#include <freetype/internal/ftinf.h>
+ #include <freetype/internal/ftcalc.h>
+ #include <freetype/internal/ftstream.h>
+ #include <freetype/fterrors.h>
+@@ -1138,7 +1139,13 @@
+     /* set default property values, cf. `ftcffdrv.h' */
+     driver->hinting_engine = FT_HINTING_ADOBE;
+ 
+-    driver->no_stem_darkening = TRUE;
++    {
++      FT_Inf_Style  style = FT_Infinality_Style();
++
++
++      driver->no_stem_darkening =
++        FT_BOOL( !( style && style->stem_darkening_cff ) );
++    }
+ 
+     driver->darken_params[0] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_X1;
+     driver->darken_params[1] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_Y1;
+--- old/src/smooth/ftsminf.c
++++ new/src/smooth/ftsminf.c
+@@ -0,0 +1,1731 @@
++/****************************************************************************
++ *
++ * ftsminf.c
++ *
++ *   Infinality filters for the anti-aliasing renderer (body only).
++ *
++ *   This file is included by `ftsmooth.c'.
++ *
++ *   The glyph is rendered with three subpixels per pixel and without any
++ *   LCD filter.  Its vertical stems are located in that bitmap, the outline
++ *   is moved and stretched slightly so that they sit better on the pixel
++ *   grid, and the glyph is rendered again.  Various sharpening and
++ *   darkening passes follow, and finally the LCD filter.
++ *
++ *   The original code did this for LCD rendering only.  Since GTK 4 and
++ *   others don't use LCD rendering any more, grayscale rendering now takes
++ *   the same path, with the subpixels averaged at the end.
++ *
++ */
++
++#include <freetype/internal/ftinf.h>
++#include <freetype/internal/ftmemory.h>
++#include <freetype/internal/tttypes.h>
++#ifdef TT_CONFIG_OPTION_GX_VAR_SUPPORT
++/* only the declaration of `GX_BlendRec' is needed */
++#ifdef __GNUC__
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wunused-function"
++#endif
++#include "../truetype/ttgxvar.h"
++#ifdef __GNUC__
++#pragma GCC diagnostic pop
++#endif
++#endif
++
++
++  typedef struct  Inf_BitmapRec_
++  {
++    FT_Byte*  buffer;
++    FT_Byte*  copy;       /* scratch buffer of the same size */
++    int       width;      /* in subpixels; also the pitch    */
++    int       rows;
++
++  } Inf_BitmapRec, *Inf_Bitmap;
++
++
++#define INF_ABS( x )        ( (x) < 0 ? -(x) : (x) )
++#define INF_LINE( b, y )    ( (b)->buffer + (y) * (b)->width )
++#define INF_COPY( b, y )    ( (b)->copy + (y) * (b)->width )
++#define INF_SAVE( b )       ft_memcpy( (b)->copy, (b)->buffer,          \
++                                       (size_t)(b)->width * (size_t)(b)->rows )
++
++
++  /*************************************************************************/
++  /*                                                                       */
++  /* Math helpers; FreeType doesn't link to `libm'.                        */
++  /*                                                                       */
++
++  static double
++  inf_ln( double  x )
++  {
++    double  u, u2, term, sum = 0.0;
++    int     k = 0, n;
++
++
++    for ( ; x < 0.7; k-- )
++      x *= 2.0;
++    for ( ; x > 1.4; k++ )
++      x *= 0.5;
++
++    u    = ( x - 1.0 ) / ( x + 1.0 );
++    u2   = u * u;
++    term = u;
++    for ( n = 1; n <= 15; n += 2 )
++    {
++      sum  += term / n;
++      term *= u2;
++    }
++
++    return 2.0 * sum + k * 0.69314718055994530942;
++  }
++
++
++  /* for x <= 0 */
++  static double
++  inf_exp( double  x )
++  {
++    double  term = 1.0, sum = 1.0, scale = 1.0;
++    int     n;
++
++
++    if ( x < -40.0 )
++      return 0.0;
++
++    for ( ; x < -0.5; x += 0.69314718055994530942 )
++      scale *= 0.5;
++
++    for ( n = 1; n <= 12; n++ )
++    {
++      term *= x / n;
++      sum  += term;
++    }
++
++    return sum * scale;
++  }
++
++
++  /* tan( ( 1 + x ) * pi / 4 ) for |x| < 0.5 */
++  static double
++  inf_contrast_slope( double  x )
++  {
++    double  a  = x * 0.78539816339744830962;
++    double  a2 = a * a;
++    double  t  = a * ( 1.0 + a2 * ( 1.0 / 3 + a2 * ( 2.0 / 15 +
++                   a2 * ( 17.0 / 315 + a2 * ( 62.0 / 2835 ) ) ) ) );
++
++
++    return ( 1.0 + t ) / ( 1.0 - t );
++  }
++
++
++  /* linear interpolation, clamped to the end points */
++  static double
++  inf_slide( int     min_x,
++             int     max_x,
++             double  min_y,
++             double  max_y,
++             int     x )
++  {
++    if ( x <= min_x )
++      return min_y;
++    if ( x >= max_x )
++      return max_y;
++
++    return min_y + ( max_y - min_y ) * ( x - min_x ) / ( max_x - min_x );
++  }
++
++
++  /*************************************************************************/
++  /*                                                                       */
++  /* Font properties.                                                      */
++  /*                                                                       */
++
++#define INF_FACE_BOLD     1U
++#define INF_FACE_ITALIC   2U
++#define INF_FACE_ROTATED  4U
++
++  static FT_UInt
++  inf_face_flags( FT_Face  face )
++  {
++    FT_UInt     flags = 0;
++    FT_Matrix*  m     = &face->internal->transform_matrix;
++
++
++    if ( FT_Infinality_Contains( face->style_name, "bold" )  ||
++         FT_Infinality_Contains( face->style_name, "black" ) ||
++         face->style_flags & FT_STYLE_FLAG_BOLD              )
++      flags |= INF_FACE_BOLD;
++
++    if ( FT_Infinality_Contains( face->style_name, "italic" )  ||
++         FT_Infinality_Contains( face->style_name, "oblique" ) ||
++         face->style_flags & FT_STYLE_FLAG_ITALIC              )
++      flags |= INF_FACE_ITALIC;
++
++    if ( face->internal->transform_flags & 1 )
++    {
++      if ( m->yx )
++        flags |= INF_FACE_ROTATED;
++      else if ( m->xy )
++        flags |= INF_FACE_ITALIC;
++    }
++
++#ifdef TT_CONFIG_OPTION_GX_VAR_SUPPORT
++    /* the names of a variation font describe its default instance only */
++    if ( FT_IS_SFNT( face ) && FT_HAS_MULTIPLE_MASTERS( face ) )
++    {
++      GX_Blend  blend = ( (TT_Face)face )->blend;
++
++
++      if ( blend && blend->mmvar && blend->coords )
++      {
++        FT_UInt  n;
++
++
++        for ( n = 0; n < blend->num_axis; n++ )
++        {
++          FT_Fixed  coord = blend->coords[n];
++
++
++          switch ( blend->mmvar->axis[n].tag )
++          {
++          case FT_MAKE_TAG( 'w', 'g', 'h', 't' ):
++            flags &= ~INF_FACE_BOLD;
++            if ( coord >= 600 * 0x10000L )
++              flags |= INF_FACE_BOLD;
++            break;
++
++          case FT_MAKE_TAG( 's', 'l', 'n', 't' ):
++          case FT_MAKE_TAG( 'i', 't', 'a', 'l' ):
++            if ( coord )
++              flags |= INF_FACE_ITALIC;
++            break;
++
++          default:
++            ;
++          }
++        }
++      }
++    }
++#endif
++
++    return flags;
++  }
++
++
++  /* check whether the stems of a face with this name shouldn't be aligned */
++  static FT_Bool
++  inf_skip_name( const char*  name,
++                 int          ppem )
++  {
++    return FT_BOOL(
++             FT_Infinality_Contains( name, "italic" )                     ||
++             FT_Infinality_Contains( name, "oblique" )                    ||
++             FT_Infinality_Contains( name, "script" )                     ||
++             FT_Infinality_Contains( name, "handwriting" )                ||
++             FT_Infinality_Contains( name, "bold" )                       ||
++             FT_Infinality_Contains( name, "black" )                      ||
++             ( ppem < 10 && FT_Infinality_Contains( name, "thin" ) )      ||
++             ( ppem < 10 && FT_Infinality_Contains( name, "light" ) )     ||
++             ( ppem < 15 && FT_Infinality_Contains( name, "narrow" ) )    ||
++             ( ppem < 20 && FT_Infinality_Contains( name, "condensed" ) ) );
++  }
++
++
++  /*************************************************************************/
++  /*                                                                       */
++  /* Stem alignment.                                                       */
++  /*                                                                       */
++  /* Horizontal positions are measured in 1/256 subpixels, this is, a      */
++  /* pixel has 768 units.                                                  */
++  /*                                                                       */
++
++#define INF_PIXEL      768
++#define INF_THIRD      256
++#define INF_MAX_RUNS  2000
++
++  /* a horizontal run of non-white subpixels */
++  typedef struct  Inf_RunRec_
++  {
++    int  center;
++    int  x1, x2;
++    int  y;
++
++  } Inf_RunRec;
++
++  typedef struct  Inf_StemRec_
++  {
++    int  center;
++    int  width;
++    int  height;
++
++  } Inf_StemRec;
++
++  typedef struct  Inf_FitRec_
++  {
++    FT_Long  translate;   /* in 26.6 format */
++    double   scale;
++    double   embolden;    /* in 26.6 format */
++
++  } Inf_FitRec;
++
++
++  /* The `height' field stays where it is; the tables of per-font */
++  /* settings have been tuned with that behaviour.                */
++  static void
++  inf_swap_stems( Inf_StemRec*  a,
++                  Inf_StemRec*  b )
++  {
++    int  center = a->center;
++    int  width  = a->width;
++
++
++    a->center = b->center;
++    a->width  = b->width;
++    b->center = center;
++    b->width  = width;
++  }
++
++
++  static FT_Error
++  inf_find_runs( Inf_Bitmap    bitmap,
++                 FT_Memory     memory,
++                 Inf_RunRec**  aruns,
++                 int*          anum_runs )
++  {
++    FT_Error     error;
++    Inf_RunRec*  runs  = NULL;
++    int          count = 0;
++    int          pass, x, y;
++
++
++    *aruns     = NULL;
++    *anum_runs = 0;
++
++    /* count the runs, then store them */
++    for ( pass = 0; pass < 2; pass++ )
++    {
++      int  start = 0;
++
++
++      count = 0;
++
++      for ( y = 0; y < bitmap->rows; y++ )
++      {
++        FT_Byte*  line = INF_LINE( bitmap, y );
++        int       prev = 0;
++
++
++        for ( x = 0; x < bitmap->width; x++ )
++        {
++          int  cur = line[x];
++
++
++          if ( !prev && cur )
++            start = 256 * x + ( 255 - cur );
++          else if ( prev && ( !cur || x == bitmap->width - 1 ) )
++          {
++            if ( runs )
++            {
++              Inf_RunRec*  run = runs + count;
++
++
++              run->x1     = start;
++              run->x2     = 256 * ( x - 1 ) + prev;
++              if ( x == bitmap->width - 1 )
++                run->x2 += cur;
++              run->center = ( run->x1 + run->x2 ) / 2;
++              run->y      = y;
++            }
++            count++;
++          }
++
++          prev = cur;
++        }
++      }
++
++      if ( pass == 0 )
++      {
++        /* leave very complex glyphs alone */
++        if ( count == 0 || count > INF_MAX_RUNS )
++          return FT_Err_Ok;
++
++        if ( FT_QNEW_ARRAY( runs, count ) )
++          return error;
++      }
++    }
++
++    *aruns     = runs;
++    *anum_runs = count;
++
++    return FT_Err_Ok;
++  }
++
++
++  /* Collect the (up to three) highest stems, sorted from left to right; */
++  /* with three stems, the middle one comes last.                        */
++  static int
++  inf_find_stems( Inf_Bitmap    bitmap,
++                  Inf_RunRec*   runs,
++                  int           num_runs,
++                  int           ppem,
++                  int           advance,      /* in 1/256 subpixels */
++                  FT_Bool       use_edges,
++                  Inf_StemRec*  stems )
++  {
++    int  rows      = bitmap->rows;
++    int  deviation = rows <= 6 ? 25 : 20;
++    int  required  = 3;
++    int  num_stems = 0;
++    int  i, j;
++
++
++    if ( ppem > 18 && rows / 4 > required )
++      required = rows / 4;
++
++    ft_memset( stems, 0, 3 * sizeof ( *stems ) );
++
++    for ( i = 0; i < num_runs; i++ )
++    {
++      Inf_RunRec*  run = runs + i;
++
++      int      matches = 0, left_matches = 0, right_matches = 0;
++      int      left_width  = bitmap->width * 256;
++      int      right_width = left_width;
++      FT_Long  average     = 0;
++      int      center = 0, width = 0;
++      FT_Bool  found  = FALSE;
++      FT_Bool  narrow;
++
++
++      /* look for runs that continue this one vertically */
++      for ( j = 0; j < num_runs; j++ )
++      {
++        Inf_RunRec*  other = runs + j;
++
++        int  dy = INF_ABS( run->y - other->y );
++        int  dc = INF_ABS( run->center - other->center );
++        int  d1 = INF_ABS( run->x1 - other->x1 );
++        int  d2 = INF_ABS( run->x2 - other->x2 );
++
++
++        if ( dy > rows / 2 )
++          continue;
++
++        if ( dc < dy * deviation                               &&
++             ( d1 < dy * deviation || d2 < dy * deviation ) )
++        {
++          matches++;
++          average += other->center;
++        }
++
++        if ( use_edges )
++        {
++          int  w = other->x2 - other->x1;
++
++
++          if ( d1 < dy * deviation )
++          {
++            left_matches++;
++            left_width = FT_MIN( left_width, w );
++          }
++          if ( d2 < dy * deviation )
++          {
++            right_matches++;
++            right_width = FT_MIN( right_width, w );
++          }
++        }
++      }
++
++      if ( matches )
++        average /= matches;
++
++      narrow = FT_BOOL( run->x2 - run->x1 < advance / 2 ||
++                        advance <= 3 * INF_PIXEL        );
++
++      if ( narrow                                                   &&
++           ( matches >= required                                  ||
++             ( ( rows <= 6 || ppem < 11 )                       &&
++               matches >= 2                                     &&
++               INF_ABS( average - run->center ) < deviation / 2 ) ) )
++      {
++        found  = TRUE;
++        center = run->center;
++        width  = run->x2 - run->x1;
++      }
++      else if ( use_edges && narrow && rows <= 3 )
++      {
++        /* the original code accepts edges for tiny glyphs only */
++        if ( left_matches >= required && run->center < advance / 2 )
++        {
++          found   = TRUE;
++          width   = left_width;
++          center  = run->x1 + width / 2;
++          matches = left_matches;
++        }
++        else if ( right_matches >= required && run->center > advance / 2 )
++        {
++          found   = TRUE;
++          width   = right_width;
++          center  = run->x2 - width / 2;
++          matches = right_matches;
++        }
++      }
++
++#define INF_NEAR( n )  ( INF_ABS( center - stems[n].center ) < INF_PIXEL * 2 )
++#define INF_NEAR2( n ) ( INF_ABS( center - stems[n].center ) <= INF_PIXEL * 2 )
++
++      /* insert it into the list if it is higher than the others */
++      if ( found && matches > stems[0].height )
++      {
++        if ( num_stems == 0 )
++          num_stems = 1;
++        else if ( num_stems == 1 )
++        {
++          if ( !INF_NEAR( 0 ) )
++          {
++            inf_swap_stems( &stems[0], &stems[1] );
++            num_stems = 2;
++          }
++        }
++        else if ( !INF_NEAR2( 0 ) )
++        {
++          if ( INF_NEAR2( 1 ) )
++            inf_swap_stems( &stems[0], &stems[1] );
++          else if ( INF_NEAR2( 2 ) )
++            inf_swap_stems( &stems[0], &stems[2] );
++          else
++          {
++            inf_swap_stems( &stems[1], &stems[2] );
++            inf_swap_stems( &stems[0], &stems[1] );
++            num_stems++;
++          }
++        }
++
++        stems[0].center = center;
++        stems[0].width  = width;
++        stems[0].height = matches;
++      }
++      else if ( matches > stems[1].height && center )
++      {
++        if ( !INF_NEAR( 0 ) )
++        {
++          if ( num_stems == 1 )
++            num_stems = 2;
++          else if ( num_stems >= 2 && !INF_NEAR( 1 ) )
++          {
++            inf_swap_stems( &stems[1], &stems[2] );
++            num_stems++;
++          }
++
++          stems[1].center = center;
++          stems[1].width  = width;
++          stems[1].height = matches;
++        }
++      }
++      else if ( matches > stems[2].height && center )
++      {
++        if ( !INF_NEAR( 0 ) && !INF_NEAR( 1 ) )
++        {
++          if ( num_stems == 2 )
++            num_stems = 3;
++
++          stems[2].center = center;
++          stems[2].width  = width;
++          stems[1].height = matches;
++        }
++      }
++
++#undef INF_NEAR
++#undef INF_NEAR2
++
++      num_stems = FT_MIN( num_stems, 3 );
++    }
++
++    if ( num_stems == 3 && !stems[2].center )
++      num_stems = 2;
++
++    if ( num_stems == 3 )
++    {
++      if ( stems[0].center > stems[1].center )
++        inf_swap_stems( &stems[0], &stems[1] );
++      if ( stems[0].center > stems[2].center )
++        inf_swap_stems( &stems[1], &stems[2] );
++      if ( stems[1].center > stems[2].center )
++        inf_swap_stems( &stems[1], &stems[2] );
++      if ( stems[0].center > stems[1].center )
++        inf_swap_stems( &stems[0], &stems[1] );
++
++      inf_swap_stems( &stems[1], &stems[2] );
++    }
++
++    if ( num_stems > 1 && stems[0].center > stems[1].center )
++      inf_swap_stems( &stems[0], &stems[1] );
++
++    return num_stems;
++  }
++
++
++  /* limit `value' to `strength' percent of `cutoff', */
++  /* or of the value itself if that is larger         */
++  static FT_Long
++  inf_limit( FT_Long  value,
++             FT_Long  cutoff,
++             int      strength )
++  {
++    FT_Long  max;
++
++
++    /* the original code didn't take the absolute value here, which */
++    /* could move stems to the wrong direction                      */
++    if ( INF_ABS( value ) > cutoff )
++      cutoff = INF_ABS( value );
++
++    max = cutoff * strength / 100;
++
++    if ( value < -max )
++      return -max;
++    if ( value > max )
++      return max;
++
++    return value;
++  }
++
++
++  static FT_Error
++  inf_align_stems( Inf_Bitmap     bitmap,
++                   FT_GlyphSlot   slot,
++                   FT_Inf_Style   style,
++                   FT_UInt        flags,
++                   Inf_FitRec*    fit )
++  {
++    FT_Error   error;
++    FT_Face    face   = slot->face;
++    FT_Memory  memory = face->memory;
++    int        ppem   = face->size->metrics.x_ppem;
++
++    int  align_strength = style->stem_alignment_strength;
++    int  fit_strength   = style->stem_fitting_strength;
++
++    FT_Inf_StemRec  known;
++    Inf_StemRec     stems[3];
++    Inf_RunRec*     runs;
++    int             num_runs, num_stems, i;
++
++    int  leftmost  = bitmap->width * 256;
++    int  rightmost = 0;
++    int  advance   = (int)slot->metrics.horiAdvance * 12;
++    int  bearing   = (int)slot->metrics.horiBearingX * 12;
++
++    int      offset, delta, stem_pos, left_pos, right_pos;
++    int      main_stem = 0;
++    double   ratio     = 1.0;
++    FT_Long  translate = 0;
++    FT_Bool  m_control = FT_BOOL( ppem > 20 );
++
++
++    if ( ppem < 9                                            ||
++         slot->internal->infinality_width / ppem >= 10       ||
++         !FT_IS_SCALABLE( face )                             ||
++         FT_IS_TRICKY( face )                                ||
++         flags                                               ||
++         ( !face->style_name && !face->family_name )         ||
++         inf_skip_name( face->family_name, ppem )            )
++      return FT_Err_Ok;
++
++    /* this name might be wrong for variation fonts, but we have */
++    /* already checked their axes                                */
++    if ( !FT_HAS_MULTIPLE_MASTERS( face )        &&
++         inf_skip_name( face->style_name, ppem ) )
++      return FT_Err_Ok;
++
++    if ( style->stem_snapping_sliding_scale )
++    {
++      align_strength = (int)inf_slide( 10, style->stem_snapping_sliding_scale,
++                                       align_strength, 100, ppem );
++      fit_strength   = (int)inf_slide( 10, style->stem_snapping_sliding_scale,
++                                       fit_strength, 100, ppem );
++    }
++
++    if ( !align_strength && !fit_strength )
++      return FT_Err_Ok;
++
++    FT_Infinality_Stem_Values(
++      face->family_name,
++      ppem,
++      FT_BOOL( style->use_known_settings_on_selected_fonts ),
++      &known );
++
++    if ( known.stem_translating_only > -1024 )
++    {
++      fit->translate = known.stem_translating_only;
++      return FT_Err_Ok;
++    }
++
++    if ( known.use_100 || known.m >= 0 )
++    {
++      align_strength = 100;
++      fit_strength   = 100;
++      m_control      = TRUE;
++    }
++
++    error = inf_find_runs( bitmap, memory, &runs, &num_runs );
++    if ( error || !runs )
++      return error;
++
++    for ( i = 0; i < num_runs; i++ )
++    {
++      leftmost  = FT_MIN( leftmost, runs[i].x1 );
++      rightmost = FT_MAX( rightmost, runs[i].x2 );
++    }
++
++    num_stems = inf_find_stems( bitmap, runs, num_runs, ppem, advance,
++                                known.edge_detection, stems );
++    FT_FREE( runs );
++
++    if ( num_stems == 0 )
++    {
++      if ( known.stem_translating )
++        fit->translate = inf_limit( known.stem_translating,
++                                    32, align_strength );
++      return FT_Err_Ok;
++    }
++
++    /* positions relative to the glyph's origin */
++    stem_pos  = stems[0].center + bearing - INF_PIXEL;
++    left_pos  = leftmost + bearing - INF_PIXEL;
++    right_pos = rightmost + bearing - INF_PIXEL;
++
++    /* Stems with an odd width in pixels get centered on a pixel, */
++    /* others between two pixels.                                 */
++    offset = INF_PIXEL / 2;
++    if ( known.stem_width >= 0 )
++    {
++      if ( known.stem_width % 2 == 0 )
++        offset = 0;
++    }
++    else if ( ppem >= 18 )
++    {
++      int  w = stems[0].width;
++
++
++      if ( w < INF_PIXEL * 1.45 )
++        offset = INF_PIXEL / 2;
++      else if ( w < INF_PIXEL * 2.6 )
++        offset = 0;
++      else if ( w < INF_PIXEL * 3.6 )
++        offset = INF_PIXEL / 2;
++      else
++        offset = INF_PIXEL *
++                   ( ( ( w + INF_PIXEL / 2 ) / INF_PIXEL ) % 2 ) / 2;
++    }
++
++    /* move the first stem to the closest position */
++    delta = ( stems[0].center + offset ) % INF_PIXEL;
++    if ( delta < INF_PIXEL / 2 )
++      translate = -delta / 12;
++    else
++      translate = ( INF_PIXEL - delta ) / 12;
++
++    /* prefer the right side for single stems at the right */
++    if ( num_stems == 1                        &&
++         ppem == 11                            &&
++         stem_pos > advance * 2 / 3            &&
++         advance == 6 * INF_PIXEL              &&
++         rightmost + INF_PIXEL - delta
++           <= ( bitmap->width - 2 ) * 256      )
++      translate = ( INF_PIXEL - delta ) / 12;
++
++    translate = inf_limit( translate, 32, align_strength );
++
++    /* the position of `x' after scaling around the main stem */
++#define INF_MOVED( x )  ( (x) * ratio + translate * 12 -                 \
++                          ( stems[main_stem].center * ratio -            \
++                            stems[main_stem].center )            )
++    /* what the original code uses for the negative position */
++#define INF_MOVED_NEG( x )  ( INF_MOVED( -(x) ) )
++
++    if ( num_stems >= 2 )
++    {
++      int  distance = INF_ABS( stems[1].center - stems[0].center );
++      int  modulus  = INF_PIXEL;
++      int  target   = distance;
++      int  low, high, change;
++
++
++      if ( distance < 1 )
++        return FT_Err_Ok;
++
++#define INF_TARGET( d )  ( target = (d), ratio = (double)target / distance )
++
++      if ( num_stems == 3                          &&
++           m_control                               &&
++           bitmap->width - 6 > 18                  &&
++           stem_pos - left_pos < stems[0].width * 2 )
++      {
++        /* glyphs like `m': keep the counters equal */
++        modulus = INF_PIXEL * 2;
++        low     = distance - distance % modulus;
++        high    = low + modulus;
++
++        INF_TARGET( high );
++
++        if ( INF_MOVED( leftmost ) < INF_THIRD * 2                    ||
++             INF_MOVED( rightmost ) > ( bitmap->width - 2 ) * INF_THIRD )
++          INF_TARGET( low );
++
++        if ( known.bearing_correction                             &&
++             target == high                                       &&
++             INF_MOVED( right_pos ) > advance + INF_THIRD         &&
++             INF_MOVED( right_pos ) > right_pos                   &&
++             INF_MOVED_NEG( left_pos ) < right_pos - advance      )
++          INF_TARGET( low );
++
++        if ( known.m >= 0 )
++          INF_TARGET( known.m == 0 ? low : high );
++      }
++      else
++      {
++        delta = distance % modulus;
++        low   = distance - delta;
++        high  = low + modulus;
++
++        INF_TARGET( delta < modulus / 2 ? low : high );
++
++        if ( known.stem_scaling >= 0 )
++        {
++          INF_TARGET( known.stem_scaling > 0 ? high : low );
++
++          /* stay within the advance width and the bitmap */
++          if ( INF_MOVED( right_pos ) >= advance ||
++               INF_MOVED( left_pos ) <= 0        )
++            INF_TARGET( low );
++
++          if ( ( INF_MOVED( rightmost ) >= bitmap->width * 256 ||
++                 INF_MOVED( leftmost ) <= INF_PIXEL            ) &&
++               target + INF_PIXEL * 3 > advance                  )
++            INF_TARGET( low );
++        }
++        else
++        {
++          /* use the second stem as the reference if it is closer */
++          int      delta2 = ( stems[1].center + offset ) % INF_PIXEL;
++          FT_Long  translate2;
++
++
++          if ( delta2 < INF_PIXEL / 2 )
++            translate2 = -delta2 / 12;
++          else
++            translate2 = ( INF_PIXEL - delta2 ) / 12;
++
++          if ( INF_ABS( translate2 ) < INF_ABS( translate ) )
++          {
++            translate = translate2;
++            main_stem = 1;
++          }
++        }
++      }
++
++      change = (int)inf_limit( target - distance, offset, fit_strength );
++      INF_TARGET( distance + change );
++
++      if ( target < 1 )
++        return FT_Err_Ok;
++
++      fit->scale = ratio;
++      translate  = (FT_Long)( translate -
++                              ( stems[main_stem].center * ratio -
++                                stems[main_stem].center ) / 12 );
++
++      /* compensate the change of the stem widths */
++      fit->embolden = 64.0 / ratio - 64.0;
++      if ( num_stems == 3 )
++        fit->embolden /= 1.5;
++
++#undef INF_TARGET
++    }
++
++    /* undo it if the glyph would stick out at the right */
++    if ( known.bearing_correction                        &&
++         translate > INF_THIRD / 12                      &&
++         INF_MOVED( right_pos ) > advance                &&
++         INF_MOVED( right_pos ) > right_pos              &&
++         INF_MOVED_NEG( left_pos ) < right_pos - advance )
++      translate -= 64;
++
++    fit->translate = translate;
++
++#undef INF_MOVED
++#undef INF_MOVED_NEG
++
++    return FT_Err_Ok;
++  }
++
++
++  /*************************************************************************/
++  /*                                                                       */
++  /* Bitmap filters.                                                       */
++  /*                                                                       */
++
++  static void
++  inf_apply_lut( Inf_Bitmap  bitmap,
++                 FT_Byte*    lut )
++  {
++    FT_Byte*  p     = bitmap->buffer;
++    FT_Byte*  limit = p + (size_t)bitmap->width * (size_t)bitmap->rows;
++
++
++    for ( ; p < limit; p++ )
++      *p = lut[*p];
++  }
++
++
++  static void
++  inf_brightness_contrast( Inf_Bitmap  bitmap,
++                           double      brightness,
++                           double      contrast )
++  {
++    FT_Byte  lut[256];
++    double   slope;
++    int      i;
++
++
++    if ( brightness == 0.0 && contrast == 0.0 )
++      return;
++
++    slope  = inf_contrast_slope( contrast );
++    lut[0] = 0;
++
++    for ( i = 1; i < 256; i++ )
++    {
++      double  v = ( 255 - i ) / 256.0;
++
++
++      if ( brightness < 0.0 )
++        v *= 1.0 + brightness;
++      else
++        v += ( 1.0 - v ) * brightness;
++
++      v = 255.0 - ( ( v - 0.5 ) * slope + 0.5 ) * 256.0;
++
++      lut[i] = (FT_Byte)( v < 0.0 ? 0 : v > 255.0 ? 255 : (int)v );
++    }
++
++    inf_apply_lut( bitmap, lut );
++  }
++
++
++  static void
++  inf_gamma( Inf_Bitmap  bitmap,
++             int         limit,
++             double      gamma,
++             int         ppem )
++  {
++    FT_Byte  lut[256];
++    int      i;
++
++
++    if ( limit <= 5 || ppem < 5 || ppem >= limit || gamma == 1.0 )
++      return;
++
++    /* the effect fades with the size */
++    gamma += ( 1.0 - gamma ) * ( ppem - 5 ) / ( 3.0 * ( limit - 5 ) );
++
++    lut[0] = 0;
++    for ( i = 1; i < 256; i++ )
++      lut[i] = (FT_Byte)( 256.0 *
++                          ( 1.0 - inf_exp( inf_ln( 1.0 - i / 256.0 ) /
++                                           gamma ) ) );
++
++    inf_apply_lut( bitmap, lut );
++  }
++
++
++  /* Read the 3x3 neighbourhood of a subpixel from the copy; */
++  /* everything outside of the bitmap is white.              */
++#define INF_NEIGHBOURS                                            \
++          int  sp12 = line[x - 1], sp22 = line[x], sp32 = line[x + 1];  \
++          int  sp11 = prev ? prev[x - 1] : 0;                     \
++          int  sp21 = prev ? prev[x    ] : 0;                     \
++          int  sp31 = prev ? prev[x + 1] : 0;                     \
++          int  sp13 = next ? next[x - 1] : 0;                     \
++          int  sp23 = next ? next[x    ] : 0;                     \
++          int  sp33 = next ? next[x + 1] : 0;                     \
++          int  above = sp11 + sp21 + sp31;                        \
++          int  below = sp13 + sp23 + sp33
++
++#define INF_LINES( b, y )                                         \
++          FT_Byte*  line = INF_COPY( b, y );                      \
++          FT_Byte*  prev = (y) > 0 ? line - (b)->width : NULL;    \
++          FT_Byte*  next = (y) < (b)->rows - 1 ? line + (b)->width : NULL; \
++          FT_Byte*  out  = INF_LINE( b, y )
++
++#define INF_ALL_DARK( a, b, c )   ( (a) >= 128 && (b) >= 128 && (c) >= 128 )
++#define INF_ALL_LIGHT( a, b, c )  ( (a) <= 128 && (b) <= 128 && (c) <= 128 )
++
++
++  /* remove colored fringes above and below horizontal stems */
++  static void
++  inf_fringe_filter( Inf_Bitmap  bitmap,
++                     int         strength )
++  {
++    int  x, y;
++
++
++    if ( strength <= 0 )
++      return;
++
++    INF_SAVE( bitmap );
++
++    for ( y = 0; y < bitmap->rows; y++ )
++    {
++      INF_LINES( bitmap, y );
++
++
++      for ( x = 1; x < bitmap->width - 1; x++ )
++      {
++        INF_NEIGHBOURS;
++
++        FT_Bool  left  = FT_BOOL( INF_ABS( sp22 - sp12 ) < 10 );
++        FT_Bool  right = FT_BOOL( INF_ABS( sp32 - sp22 ) < 10 );
++
++
++        if ( !( left || right ) || sp22 == 0 || sp22 == 255 )
++          continue;
++
++        if ( sp22 <= 128 )
++        {
++          if ( ( above >= below                    &&
++                 INF_ALL_DARK( sp11, sp21, sp31 )  &&
++                 sp13 < 2 && sp23 < 2 && sp33 < 2  ) ||
++               ( below > above                     &&
++                 INF_ALL_DARK( sp13, sp23, sp33 )  &&
++                 sp11 < 2 && sp21 < 2 && sp31 < 2  ) )
++          {
++            out[x] -= out[x] * strength / 100;
++            if ( left )
++              out[x - 1] -= out[x - 1] * strength / 200;
++            if ( right )
++              out[x + 1] -= out[x + 1] * strength / 200;
++          }
++        }
++        else
++        {
++          if ( ( above <= below                       &&
++                 sp11 <= 2 && sp21 <= 2 && sp31 <= 2  &&
++                 INF_ALL_DARK( sp13, sp23, sp33 )     ) ||
++               ( below < above                        &&
++                 sp13 <= 2 && sp23 <= 2 && sp33 <= 2  &&
++                 INF_ALL_DARK( sp11, sp21, sp31 )     ) )
++            out[x] += ( 255 - out[x] ) * strength / 100;
++        }
++      }
++    }
++  }
++
++
++  /* increase the vertical contrast of horizontal edges */
++  static void
++  inf_windows_sharpen( Inf_Bitmap  bitmap,
++                       int         strength )
++  {
++    int  pitch = bitmap->width;
++    int  x, y;
++
++
++    if ( strength <= 0 )
++      return;
++
++    INF_SAVE( bitmap );
++
++    for ( y = 0; y < bitmap->rows; y++ )
++    {
++      INF_LINES( bitmap, y );
++
++
++      for ( x = 1; x < bitmap->width - 1; x++ )
++      {
++        INF_NEIGHBOURS;
++
++        /* the row above (below) differs from the current one */
++        FT_Bool  up   = FT_BOOL( INF_ABS( sp11 - sp12 ) > 5 &&
++                                 INF_ABS( sp21 - sp22 ) > 5 &&
++                                 INF_ABS( sp31 - sp32 ) > 5 );
++        FT_Bool  down = FT_BOOL( INF_ABS( sp13 - sp12 ) > 5 &&
++                                 INF_ABS( sp23 - sp22 ) > 5 &&
++                                 INF_ABS( sp33 - sp32 ) > 5 );
++
++
++        if ( sp22 > 0 && sp22 <= 128 )
++        {
++          if ( above >= below && up             &&
++               INF_ALL_DARK( sp11, sp21, sp31 ) &&
++               INF_ABS( sp23 - sp22 ) > 15      )
++          {
++            if ( prev )
++              out[x - pitch] += ( 255 - out[x - pitch] ) * strength / 100;
++
++            out[x] -= out[x] * strength / 100;
++
++            if ( prev && next                          &&
++                 out[x + pitch] > 255 - strength       )
++              out[x - pitch] = 255;
++          }
++          else if ( below > above && down            &&
++                    INF_ALL_DARK( sp13, sp23, sp33 ) &&
++                    INF_ABS( sp22 - sp21 ) > 15      )
++          {
++            /* here, the last row can't occur */
++            out[x + pitch] += ( 255 - out[x + pitch] ) * strength / 100;
++            out[x]         -= out[x] * strength / 100;
++
++            if ( out[x + pitch] > 255 - strength )
++              out[x + pitch] = 255;
++          }
++        }
++        else if ( sp22 > 128 && sp22 < 255 )
++        {
++          if ( above <= below && down            &&
++               INF_ALL_LIGHT( sp11, sp21, sp31 ) &&
++               INF_ABS( sp22 - sp21 ) > 15       )
++          {
++            out[x] += ( 255 - out[x] ) * strength / 100;
++            if ( prev )
++              out[x - pitch] -= out[x - pitch] * strength / 300;
++          }
++          else if ( below < above && up               &&
++                    INF_ALL_LIGHT( sp13, sp23, sp33 ) &&
++                    INF_ABS( sp23 - sp22 ) > 15       )
++          {
++            out[x] += ( 255 - out[x] ) * strength / 100;
++            if ( next )
++              out[x + pitch] -= out[x + pitch] * strength / 300;
++          }
++        }
++      }
++    }
++  }
++
++
++  /* darken horizontal stems that are thinner than a pixel */
++  static void
++  inf_darken_horizontal( Inf_Bitmap  bitmap,
++                         int         strength )
++  {
++    int  value = strength * 255 / 100;
++    int  x, y;
++
++
++    if ( strength <= 0 )
++      return;
++
++    INF_SAVE( bitmap );
++
++    for ( y = 0; y < bitmap->rows; y++ )
++    {
++      INF_LINES( bitmap, y );
++
++
++      for ( x = 1; x < bitmap->width - 1; x++ )
++      {
++        int  cur = line[x];
++
++
++        if ( cur > 5                          &&
++             cur > 5 * ( prev ? prev[x] : 0 ) &&
++             cur > 5 * ( next ? next[x] : 0 ) &&
++             line[x - 1] > 16                 &&
++             line[x + 1] > 16                 &&
++             out[x] < value                   )
++          out[x] = (FT_Byte)value;
++      }
++    }
++  }
++
++
++  /* darken vertical stems that are thinner than a subpixel or two */
++  static void
++  inf_darken_vertical( Inf_Bitmap  bitmap,
++                       int         strength )
++  {
++    int  x, y;
++
++
++    if ( strength <= 0 )
++      return;
++
++    INF_SAVE( bitmap );
++
++    for ( y = 0; y < bitmap->rows; y++ )
++    {
++      FT_Byte*  line = INF_COPY( bitmap, y );
++      FT_Byte*  out  = INF_LINE( bitmap, y );
++
++
++      for ( x = 1; x < bitmap->width - 1; x++ )
++        if ( line[x] > line[x - 1] && line[x] > line[x + 1] )
++        {
++          int  l = out[x - 1] + ( 255 - line[x - 1] ) * strength / 100;
++          int  r = out[x + 1] + ( 255 - line[x + 1] ) * strength / 100;
++
++
++          out[x]    += ( 255 - out[x] ) * strength / 100;
++          out[x - 1] = (FT_Byte)FT_MIN( l, 255 );
++          out[x + 1] = (FT_Byte)FT_MIN( r, 255 );
++        }
++    }
++  }
++
++
++  /* limit the darkness of three consecutive subpixels */
++  static void
++  inf_cap( Inf_Bitmap  bitmap,
++           int         strength )
++  {
++    int  max = strength * 255 / 100;
++    int  x, y;
++
++
++    if ( strength <= 0 || max >= 255 )
++      return;
++
++    for ( y = 0; y < bitmap->rows; y++ )
++    {
++      FT_Byte*  out = INF_LINE( bitmap, y );
++
++
++      for ( x = 1; x < bitmap->width - 1; x++ )
++      {
++        int  cur = ( out[x - 1] + out[x] + out[x + 1] ) / 3;
++
++
++        if ( cur > max )
++        {
++          out[x - 1] = (FT_Byte)( out[x - 1] * max / cur );
++          out[x    ] = (FT_Byte)( out[x    ] * max / cur );
++          out[x + 1] = (FT_Byte)( out[x + 1] * max / cur );
++        }
++      }
++    }
++  }
++
++
++  /* move the colors towards gray */
++  static void
++  inf_gray_filter( Inf_Bitmap  bitmap,
++                   int         strength )
++  {
++    int  x, y;
++
++
++    if ( strength <= 0 )
++      return;
++
++    for ( y = 0; y < bitmap->rows; y++ )
++    {
++      FT_Byte*  p = INF_LINE( bitmap, y );
++
++
++      for ( x = 0; x + 2 < bitmap->width; x += 3, p += 3 )
++      {
++        int  gray = strength * ( ( p[0] + p[1] + p[2] ) / 3 );
++
++
++        p[0] = (FT_Byte)( ( ( 100 - strength ) * p[0] + gray ) / 100 );
++        p[1] = (FT_Byte)( ( ( 100 - strength ) * p[1] + gray ) / 100 );
++        p[2] = (FT_Byte)( ( ( 100 - strength ) * p[2] + gray ) / 100 );
++      }
++    }
++  }
++
++
++  /* The LCD filter.  In contrast to the one of the standard code, the */
++  /* sum of the weights may be larger than 1.                          */
++  static void
++  inf_fir( FT_Byte*  buffer,
++           int       width,
++           int       rows,
++           int       pitch,
++           int       step,        /* distance of subpixels */
++           FT_Byte*  weights )
++  {
++    int  x, y;
++
++
++    /* `width' is the number of subpixels along the filter direction, */
++    /* `pitch' the distance between lines across it                   */
++    for ( y = 0; y < rows; y++, buffer += pitch )
++    {
++      int  a = 0, b = 0;          /* the two previous values */
++
++
++      for ( x = 0; x < width; x++ )
++      {
++        FT_Byte*  p   = buffer + x * step;
++        int       cur = *p;
++        int       c   = x + 1 < width ? p[step] : 0;
++        int       d   = x + 2 < width ? p[2 * step] : 0;
++        int       v   = ( weights[4] * a   + weights[3] * b +
++                          weights[2] * cur +
++                          weights[1] * c   + weights[0] * d ) >> 8;
++
++
++        *p = (FT_Byte)FT_MIN( v, 255 );
++        a  = b;
++        b  = cur;
++      }
++    }
++  }
++
++
++  /*************************************************************************/
++  /*                                                                       */
++  /* Rendering.                                                            */
++  /*                                                                       */
++
++  /* like FT_Outline_EmboldenXY, but accept outlines without orientation */
++  static void
++  inf_embolden( FT_Outline*  outline,
++                int          x,
++                int          y )
++  {
++    if ( x || y )
++      (void)FT_Outline_EmboldenXY( outline, x, y );
++  }
++
++
++  /* Render the outline into the subpixel buffer.  The result is the same */
++  /* as with `ft_smooth_raster_lcd' and no filter, except that overlaps    */
++  /* are taken care of.                                                    */
++  static FT_Error
++  inf_raster( FT_Renderer  render,
++              FT_Outline*  outline,
++              Inf_Bitmap   bitmap,
++              FT_Pos       x_shift,
++              FT_Pos       y_shift )
++  {
++    FT_Error          error;
++    FT_Raster_Params  params;
++    TOrigin           target;
++    FT_Vector*        vec;
++    FT_Vector*        limit = FT_OFFSET( outline->points, outline->n_points );
++    int               scale = 1;
++
++
++    FT_ZERO( &params );
++    ft_memset( bitmap->buffer, 0,
++               (size_t)bitmap->width * (size_t)bitmap->rows );
++
++    if ( bitmap->width > 0x7FFF )
++      return FT_THROW( Raster_Overflow );
++
++    if ( outline->flags & FT_OUTLINE_OVERLAP &&
++         bitmap->width * 4 <= 0x7FFF         &&
++         bitmap->rows * 4 <= 0x7FFF          )
++      scale = 4;
++
++    for ( vec = outline->points; vec < limit; vec++ )
++    {
++      vec->x = ( vec->x + x_shift ) * 3 * scale;
++      vec->y = ( vec->y + y_shift ) * scale;
++    }
++
++    if ( scale == 1 )
++    {
++      FT_Bitmap  bm;
++
++
++      FT_ZERO( &bm );
++      bm.buffer     = bitmap->buffer;
++      bm.width      = (unsigned int)bitmap->width;
++      bm.rows       = (unsigned int)bitmap->rows;
++      bm.pitch      = bitmap->width;
++      bm.pixel_mode = FT_PIXEL_MODE_GRAY;
++      bm.num_grays  = 256;
++
++      params.target = &bm;
++      params.source = outline;
++      params.flags  = FT_RASTER_FLAG_AA;
++
++      error = render->raster_render( render->raster, &params );
++    }
++    else
++    {
++      target.origin = INF_LINE( bitmap, bitmap->rows - 1 );
++      target.pitch  = bitmap->width;
++
++      params.source        = outline;
++      params.flags         = FT_RASTER_FLAG_AA | FT_RASTER_FLAG_DIRECT;
++      params.gray_spans    = ft_smooth_overlap_spans;
++      params.user          = &target;
++      params.clip_box.xMax = bitmap->width * scale;
++      params.clip_box.yMax = bitmap->rows * scale;
++
++      error = render->raster_render( render->raster, &params );
++    }
++
++    return error;
++  }
++
++
++  /* do we want to handle this glyph? */
++  static FT_Inf_Style
++  inf_get_style( FT_GlyphSlot    slot,
++                 FT_Render_Mode  mode )
++  {
++    FT_Inf_Style  style = FT_Infinality_Style();
++
++
++    if ( !style )
++      return NULL;
++
++    if ( mode == FT_RENDER_MODE_LCD || mode == FT_RENDER_MODE_LCD_V )
++      return style;
++
++    if ( style->no_grayscale                                  ||
++         !slot->face                                          ||
++         !slot->face->size                                    ||
++         slot->face->size->metrics.x_ppem == 0                ||
++         slot->face->size->metrics.x_ppem > FT_INF_MAX_PPEM   )
++      return NULL;
++
++    return style;
++  }
++
++
++  /* Fill `slot->bitmap', whose dimensions are set but which doesn't have */
++  /* a buffer yet.                                                        */
++  static FT_Error
++  inf_render( FT_Renderer       render,
++              FT_GlyphSlot      slot,
++              FT_Render_Mode    mode,
++              const FT_Vector*  origin,
++              FT_Inf_Style      style )
++  {
++    FT_Error     error   = FT_Err_Ok;
++    FT_Memory    memory  = render->root.memory;
++    FT_Outline*  outline = &slot->outline;
++    FT_Bitmap*   bitmap  = &slot->bitmap;
++    FT_Face      face    = slot->face;
++    FT_Vector*   points  = NULL;
++
++    size_t  points_size = (size_t)FT_MAX( outline->n_points, 0 ) *
++                            sizeof ( FT_Vector );
++
++    FT_Bool  gray = FT_BOOL( mode == FT_RENDER_MODE_NORMAL ||
++                             mode == FT_RENDER_MODE_LIGHT  );
++
++    Inf_BitmapRec  work  = { NULL, NULL, 0, 0 };
++    Inf_FitRec     fit   = { 0, 1.0, 0.0 };
++    FT_Pos         width = slot->internal->infinality_width;
++    int            ppem  = 0;
++    int            pass, x, y;
++    FT_UInt        flags = INF_FACE_ROTATED;
++    FT_Bool        tweak;
++    int            work_left;
++
++
++    if ( face && face->size )
++    {
++      ppem  = face->size->metrics.x_ppem;
++      flags = inf_face_flags( face );
++    }
++
++    /* apply the effects to horizontal text of moderate size only */
++    tweak = FT_BOOL( mode != FT_RENDER_MODE_LCD_V &&
++                     ppem > 0                     &&
++                     ppem <= FT_INF_MAX_PPEM      &&
++                     !( flags & INF_FACE_ROTATED ) );
++
++    if ( FT_QALLOC( points, points_size ) )
++      return error;
++    ft_memcpy( points, outline->points, points_size );
++
++    if ( tweak )
++    {
++      inf_embolden( outline,
++                    style->global_embolden_x_value,
++                    style->global_embolden_y_value );
++      if ( flags & INF_FACE_BOLD )
++        inf_embolden( outline,
++                      style->bold_embolden_x_value,
++                      style->bold_embolden_y_value );
++    }
++
++    if ( mode == FT_RENDER_MODE_LCD_V )
++    {
++      FT_Byte  weights[FT_LCD_FILTER_FIVE_TAPS];
++
++
++      /* only the filter weights are special */
++      if ( FT_ALLOC_MULT( bitmap->buffer, bitmap->rows, bitmap->pitch ) )
++        goto Exit;
++      slot->internal->flags |= FT_GLYPH_OWN_BITMAP;
++
++      FT_Outline_Translate( outline,
++                            -64 * slot->bitmap_left,
++                            64 * ( (FT_Int)bitmap->rows / 3 -
++                                   slot->bitmap_top ) );
++
++      ft_memcpy( weights, slot->library->lcd_weights, sizeof ( weights ) );
++      ft_memset( slot->library->lcd_weights, 0, sizeof ( weights ) );
++      error = ft_smooth_raster_lcdv( render, outline, bitmap );
++      ft_memcpy( slot->library->lcd_weights, weights, sizeof ( weights ) );
++
++      if ( !error && weights[2] )
++        inf_fir( bitmap->buffer, (int)bitmap->rows, (int)bitmap->width, 1,
++                 bitmap->pitch, weights );
++      goto Exit;
++    }
++
++    for ( pass = 0; pass < 2; pass++ )
++    {
++      FT_Pos  x_shift, y_shift;
++
++
++      if ( ft_glyphslot_preset_bitmap( slot, FT_RENDER_MODE_LCD, origin ) )
++      {
++        error = FT_THROW( Raster_Overflow );
++        goto Exit;
++      }
++
++      FT_FREE( work.buffer );
++      work.width = (int)bitmap->width;
++      work.rows  = (int)bitmap->rows;
++      if ( !work.width || !work.rows )
++        break;
++
++      /* a second buffer of the same size follows */
++      if ( FT_QALLOC_MULT( work.buffer, work.rows, 2 * work.width ) )
++        goto Exit;
++      work.copy = work.buffer + (size_t)work.width * (size_t)work.rows;
++
++      x_shift = -64 * slot->bitmap_left;
++      y_shift = 64 * ( work.rows - slot->bitmap_top );
++      if ( origin )
++      {
++        x_shift += origin->x;
++        y_shift += origin->y;
++      }
++
++      error = inf_raster( render, outline, &work, x_shift, y_shift );
++      if ( error )
++        goto Exit;
++
++      if ( pass || !tweak )
++        break;
++
++      error = inf_align_stems( &work, slot, style, flags, &fit );
++      if ( error )
++        goto Exit;
++
++      if ( fit.translate == 0 && fit.scale == 1.0 )
++        break;
++
++      /* The outline currently is relative to the bitmap and has 3 (or 12) */
++      /* times the width, thus restore it.  Scale around the left border.  */
++      ft_memcpy( outline->points, points, points_size );
++      inf_embolden( outline,
++                    style->global_embolden_x_value,
++                    style->global_embolden_y_value );
++      if ( flags & INF_FACE_BOLD )
++        inf_embolden( outline,
++                      style->bold_embolden_x_value,
++                      style->bold_embolden_y_value );
++
++      FT_Outline_Translate( outline, x_shift, 0 );
++      if ( fit.scale != 1.0 )
++      {
++        FT_Matrix  m = { 0, 0, 0, 0x10000L };
++
++
++        m.xx = (FT_Fixed)( fit.scale * 0x10000L );
++        FT_Outline_Transform( outline, &m );
++      }
++      FT_Outline_Translate( outline, fit.translate - x_shift, 0 );
++      inf_embolden( outline, (int)fit.embolden, 0 );
++    }
++
++    /* the unscaled outline of the last pass is needed below */
++    work_left = slot->bitmap_left;
++
++    if ( tweak && work.buffer )
++    {
++      int  sharpen = style->windows_style_sharpening_strength;
++      int  chrome  = style->chromeos_style_sharpening_strength;
++
++
++      if ( style->use_various_tweaks && flags & INF_FACE_ITALIC )
++      {
++        sharpen = 0;
++        chrome  = 0;
++      }
++
++      inf_fringe_filter( &work, style->fringe_filter_strength );
++
++      inf_gamma( &work,
++                 style->gamma_correction[0],
++                 style->gamma_correction[1] / 100.0,
++                 ppem );
++
++      if ( chrome > 0 )
++      {
++        FT_Byte  lut[256];
++        int      cutoff;
++
++
++        if ( ppem > 10 )
++          chrome = FT_MIN( chrome * ppem / 10, 100 );
++        cutoff = 127 * chrome / 100;
++
++        for ( x = 0; x < 256; x++ )
++          lut[x] = (FT_Byte)( x < cutoff ? 0 : x );
++        inf_apply_lut( &work, lut );
++      }
++
++      if ( ppem > 8 )
++        inf_windows_sharpen( &work, ( sharpen * sharpen / 100 + sharpen ) / 2 );
++
++      if ( width > 0 )
++      {
++        /* auto-hinted: enhance thin fonts */
++        int  darken = style->autohint_horizontal_stem_darken_strength;
++        int  brightness, contrast;
++
++
++        if ( darken )
++          darken = FT_MIN( FT_MAX( darken, (int)( width * 100 / 64 ) ), 100 );
++        inf_darken_horizontal( &work, darken );
++
++        FT_Infinality_Brightness_Contrast( face->family_name, ppem,
++                                           &brightness, &contrast );
++        if ( brightness || contrast )
++          inf_brightness_contrast( &work,
++                                   brightness / 300.0, contrast / 300.0 );
++        else
++        {
++          inf_darken_vertical( &work,
++                               style->autohint_vertical_stem_darken_strength );
++
++          width = FT_MAX( width, 30 );
++          if ( width <= 60 )
++          {
++            double  factor = inf_slide( 5, 11, 0.0, 1.0, ppem );
++
++
++            inf_brightness_contrast(
++              &work,
++              factor * inf_slide( 30, 52, -0.3, 0.0, (int)width ),
++              factor * inf_slide( 30, 52, 0.45, 0.0, (int)width ) );
++
++            if ( !FT_IS_FIXED_WIDTH( face )                          &&
++                 !FT_Infinality_Contains( face->family_name, "mono" ) )
++              inf_cap( &work, (int)( width * 150 / 64 ) );
++          }
++        }
++      }
++    }
++
++    if ( work.buffer && !gray )
++    {
++      FT_Byte*  weights = slot->library->lcd_weights;
++
++
++      if ( weights[2] )
++        inf_fir( work.buffer, work.width, work.rows, work.width, 1, weights );
++      if ( tweak )
++        inf_gray_filter( &work, style->grayscale_filter_strength );
++    }
++
++    if ( work.buffer && tweak )
++      inf_brightness_contrast( &work,
++                               style->brightness / 300.0,
++                               style->contrast / 300.0 );
++
++    if ( gray )
++    {
++      /* average the subpixels and remove the columns used for padding */
++      int  first = 0, last;
++
++
++      for ( y = 0; y < work.rows; y++ )
++      {
++        FT_Byte*  p = INF_LINE( &work, y );
++
++
++        for ( x = 0; x < work.width / 3; x++ )
++          p[x] = (FT_Byte)( ( p[3 * x] + p[3 * x + 1] +
++                              p[3 * x + 2] + 1 ) / 3 );
++      }
++
++      last = work.width / 3;
++
++#define INF_EMPTY( col, res )                       \
++          for ( res = TRUE, y = 0; y < work.rows; y++ )  \
++            if ( INF_LINE( &work, y )[col] )        \
++            {                                       \
++              res = FALSE;                          \
++              break;                                \
++            }
++
++      if ( work.buffer )
++      {
++        FT_Bool  empty;
++
++
++        while ( last - first > 1 )
++        {
++          INF_EMPTY( first, empty );
++          if ( !empty )
++            break;
++          first++;
++        }
++        while ( last - first > 1 )
++        {
++          INF_EMPTY( last - 1, empty );
++          if ( !empty )
++            break;
++          last--;
++        }
++      }
++
++#undef INF_EMPTY
++
++      bitmap->pixel_mode = FT_PIXEL_MODE_GRAY;
++      bitmap->width      = (unsigned int)( last - first );
++      bitmap->pitch      = last - first;
++      slot->bitmap_left  = work_left + first;
++
++      if ( FT_ALLOC_MULT( bitmap->buffer, bitmap->rows, bitmap->pitch ) )
++        goto Exit;
++      slot->internal->flags |= FT_GLYPH_OWN_BITMAP;
++
++      if ( work.buffer )
++        for ( y = 0; y < work.rows; y++ )
++          ft_memcpy( bitmap->buffer + y * bitmap->pitch,
++                     INF_LINE( &work, y ) + first,
++                     bitmap->width );
++    }
++    else
++    {
++      if ( FT_ALLOC_MULT( bitmap->buffer, bitmap->rows, bitmap->pitch ) )
++        goto Exit;
++      slot->internal->flags |= FT_GLYPH_OWN_BITMAP;
++
++      if ( work.buffer )
++        for ( y = 0; y < work.rows; y++ )
++          ft_memcpy( bitmap->buffer + y * bitmap->pitch,
++                     INF_LINE( &work, y ),
++                     (size_t)work.width );
++    }
++
++  Exit:
++    ft_memcpy( outline->points, points, points_size );
++    FT_FREE( points );
++    FT_FREE( work.buffer );
++
++    return error;
++  }
++
++
++/* END */
+--- old/src/smooth/ftsmooth.c
++++ new/src/smooth/ftsmooth.c
+@@ -554,6 +554,10 @@
+ 
+ #undef SCALE
+ 
++#ifdef FT_CONFIG_OPTION_SUBPIXEL_RENDERING
++#include "ftsminf.c"
++#endif
++
+   static FT_Error
+   ft_smooth_render( FT_Renderer       render,
+                     FT_GlyphSlot      slot,
+@@ -601,6 +605,19 @@
+     if ( !bitmap->rows || !bitmap->pitch )
+       goto Exit;
+ 
++#ifdef FT_CONFIG_OPTION_SUBPIXEL_RENDERING
++    {
++      FT_Inf_Style  style = inf_get_style( slot, mode );
++
++
++      if ( style )
++      {
++        error = inf_render( render, slot, mode, origin, style );
++        goto Exit;
++      }
++    }
++#endif
++
+     /* allocate new one */
+     if ( FT_ALLOC_MULT( bitmap->buffer, bitmap->rows, bitmap->pitch ) )
+       goto Exit;
+--- old/src/smooth/rules.mk
++++ new/src/smooth/rules.mk
+@@ -35,7 +35,8 @@
+ # smooth driver headers
+ #
+ SMOOTH_DRV_H := $(SMOOTH_DRV_SRC:%c=%h)  \
+-                $(SMOOTH_DIR)/ftsmerrs.h
++                $(SMOOTH_DIR)/ftsmerrs.h \
++                $(SMOOTH_DIR)/ftsminf.c
+ 
+ 
+ # smooth driver object(s)

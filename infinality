@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# infinality: choose the font rendering style
+set -euo pipefail
+
+STYLES="linux infinality ultimate1 ultimate2 ultimate3 ultimate4 ultimate5 classic nudge push shove
+        sharpened ubuntu osx ipad windowsxp windowsxplight windows7 windows7light vanilla custom"
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}
+ENVD=$CONF/environment.d/10-infinality.conf
+FC=$CONF/fontconfig/conf.d/60-infinality.conf
+LIB=$HOME/.local/lib/infinality
+OLD=$CONF/environment.d/freetype.conf
+
+usage() { cat <<EOF
+Usage: infinality status                      show what is active
+       infinality list                        list the styles
+       infinality try STYLE COMMAND [ARG...]  run one program with a style
+       infinality style STYLE                 use a style from the next login on
+       infinality off                         back to normal rendering
+       infinality flatpak on|off APP...       same for Flatpak apps (IDs, or 'gnome'
+                                              for all apps that use the GNOME runtime)
+EOF
+}
+
+die() { echo "infinality: $*" >&2; exit 1; }
+valid() { [[ $1 == macos || " $(echo $STYLES) " == *" $1 "* ]] || die "unknown style '$1' (see: infinality list)"; }
+
+# the variables for a style, one per line
+vars() {
+  if [[ $1 == macos ]]; then
+    echo 'CLEARSTEM_DARKEN=1.0'
+    echo 'FREETYPE_PROPERTIES=cff:no-stem-darkening=0'
+  else
+    echo "INFINALITY_FT=$1"
+  fi
+}
+
+current() {
+  [[ -f $ENVD ]] || { echo off; return; }
+  if grep -q '^CLEARSTEM_DARKEN' "$ENVD"; then echo macos
+  else sed -n 's/^INFINALITY_FT=//p' "$ENVD"; fi
+}
+
+# GNOME's own font settings have priority in GTK apps, so 'macos' (unhinted
+# grayscale) has to change them; the previous values are kept and restored
+GSAVE=$CONF/infinality-gnome-settings
+gnome_unhinted() {
+  command -v gsettings >/dev/null || return 0
+  local k
+  if [[ ! -f $GSAVE ]]; then
+    for k in font-hinting font-rendering font-antialiasing; do
+      echo "$k $(gsettings get org.gnome.desktop.interface $k 2>/dev/null | tr -d "'")"
+    done > "$GSAVE"
+  fi
+  gsettings set org.gnome.desktop.interface font-hinting none 2>/dev/null || true
+  gsettings set org.gnome.desktop.interface font-rendering manual 2>/dev/null || true
+  gsettings set org.gnome.desktop.interface font-antialiasing grayscale 2>/dev/null || true
+}
+gnome_restore() {
+  [[ -f $GSAVE ]] || return 0
+  local k v
+  while read -r k v; do
+    [[ -z $v ]] || gsettings set org.gnome.desktop.interface "$k" "$v" 2>/dev/null || true
+  done < "$GSAVE"
+  rm -f "$GSAVE"
+}
+
+# --- Flatpak: remove exactly what we added from an override file
+fp_clean() {
+  python3 - "$1" "$LIB" <<'EOF'
+import os, sys
+p, lib = sys.argv[1:]
+if not os.path.exists(p): sys.exit()
+out, sec, body = [], None, []
+def flush():
+    if sec is None: out.extend(body)
+    elif any(l.strip() for l in body): out.append(sec); out.extend(body)
+for l in open(p).read().splitlines():
+    if l.startswith('['):
+        flush(); sec, body = l, []; continue
+    k, _, v = l.partition('=')
+    if k == 'filesystems':
+        v = [x for x in v.split(';') if x and x != lib + ':ro']
+        if not v: continue
+        l = 'filesystems=' + ';'.join(v) + ';'
+    elif k == 'LD_LIBRARY_PATH' and v.split(':')[0] == lib: continue
+    elif k in ('INFINALITY_FT', 'CLEARSTEM_DARKEN'): continue
+    elif k == 'FREETYPE_PROPERTIES' and v == 'cff:no-stem-darkening=0': continue
+    body.append(l)
+flush()
+if any(l.strip() for l in out): open(p, 'w').write('\n'.join(out) + '\n')
+else: os.remove(p)
+EOF
+}
+
+flatpak_cmd() {
+  local action=${1:-}; shift || true
+  [[ $action == on || $action == off ]] && [[ $# -gt 0 ]] || { usage; exit 1; }
+  local apps=() a style path args v
+  for a in "$@"; do
+    if [[ $a == gnome ]]; then
+      mapfile -t -O "${#apps[@]}" apps < <(flatpak list --app --columns=application,runtime |
+        awk -F'\t' '$2 ~ /^org\.gnome\.Platform\// { print $1 }' | sort -u)
+    else apps+=("$a"); fi
+  done
+  style=$(current)
+  if [[ $action == on ]]; then
+    [[ -e $LIB/libfreetype.so.6 ]] || die "run ./install.sh first"
+    [[ $style != off ]] || die "choose a style first: infinality style macos"
+  fi
+  local rt out; declare -A probe
+  for a in "${apps[@]}"; do
+    if [[ $action == on ]]; then
+      # an app must never get a library that its runtime cannot load
+      rt=$(flatpak info --show-runtime "$a" 2>/dev/null || true)
+      [[ -n $rt ]] || { echo "$a: skipped, not installed"; continue; }
+      if [[ -z ${probe[$rt]:-} ]]; then
+        if out=$(flatpak run --filesystem="$LIB:ro" --env=LD_BIND_NOW=1 \
+                   --env=LD_PRELOAD="$LIB/libfreetype.so.6" --command=true "$rt" 2>&1) && [[ -z $out ]]
+        then probe[$rt]=ok; else probe[$rt]=bad; fi
+      fi
+      [[ ${probe[$rt]} == ok ]] || { echo "$a: skipped, $rt cannot load the library"; continue; }
+    fi
+    fp_clean "$HOME/.local/share/flatpak/overrides/$a"
+    if [[ $action == on ]]; then
+      # keep a library path that the app itself sets
+      path=$(flatpak info --show-metadata "$a" 2>/dev/null | sed -n 's/^LD_LIBRARY_PATH=//p' | head -1 || true)
+      args=(--filesystem="$LIB:ro" --env=LD_LIBRARY_PATH="$LIB${path:+:$path}")
+      while read -r v; do args+=(--env="$v"); done < <(vars "$style")
+      flatpak override --user "${args[@]}" "$a"
+    fi
+    echo "$a: $action"
+  done
+  echo "Restart the apps to see the change."
+}
+
+case ${1:-} in
+  status)
+    echo "style (from login on):  $(current)"
+    env=$(systemctl --user show-environment 2>/dev/null || true)
+    now=$(sed -n 's/^INFINALITY_FT=//p' <<<"$env")
+    grep -q '^CLEARSTEM_DARKEN' <<<"$env" && now=macos
+    echo "style in this session:  ${now:-off}"
+    rel=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' freetype 2>/dev/null | head -1 || true)
+    if [[ $rel == *.inf1* ]]; then echo "system library:         $rel (patched)"
+    else echo "system library:         $rel (NOT patched; styles have no effect outside 'infinality try')"; fi
+    [[ -e $LIB/libfreetype.so.6 ]] && echo "private library:        $LIB" || echo "private library:        missing (run ./install.sh)"
+    n=$(grep -ls "LD_LIBRARY_PATH=$LIB" "$HOME"/.local/share/flatpak/overrides/* 2>/dev/null | wc -l || true)
+    echo "Flatpak apps enabled:   $n"
+    ;;
+  list)
+    echo $STYLES macos | tr ' ' '\n'
+    ;;
+  try)
+    [[ $# -ge 3 ]] || { usage; exit 1; }
+    style=$2; shift 2
+    [[ $style == off ]] || valid "$style"
+    [[ -e $LIB/libfreetype.so.6 ]] || die "run ./install.sh first"
+    unset FREETYPE_PROPERTIES INFINALITY_FT CLEARSTEM_DARKEN
+    if [[ $style != off ]]; then while read -r v; do export "${v?}"; done < <(vars "$style"); fi
+    export LD_LIBRARY_PATH=$LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+    exec "$@"
+    ;;
+  style)
+    [[ $# -eq 2 ]] || { usage; exit 1; }
+    valid "$2"
+    mkdir -p "$(dirname "$ENVD")" "$(dirname "$FC")"
+    if [[ -f $OLD ]] && grep -q '^FREETYPE_PROPERTIES' "$OLD"; then
+      mv "$OLD" "$OLD.before-infinality"
+      echo "Moved $OLD to $OLD.before-infinality (it would add stem darkening on top)."
+    fi
+    { echo "# written by 'infinality style $2'"; vars "$2"; } > "$ENVD"
+    hint=hintslight rgba=rgb lcd=lcddefault
+    [[ $2 == macos ]] && hint=hintnone rgba=none lcd=lcdnone
+    cat > "$FC" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- written by 'infinality style'; font families are left alone -->
+<fontconfig>
+  <match target="pattern">
+    <edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="hinting" mode="assign"><bool>true</bool></edit>
+    <edit name="hintstyle" mode="assign"><const>$hint</const></edit>
+    <edit name="rgba" mode="assign"><const>$rgba</const></edit>
+    <edit name="lcdfilter" mode="assign"><const>$lcd</const></edit>
+  </match>
+</fontconfig>
+EOF
+    if [[ $2 == macos ]]; then gnome_unhinted; else gnome_restore; fi
+    echo "Style '$2' is set. Log out and in again to use it."
+    ;;
+  off)
+    rm -f "$ENVD" "$FC"
+    if [[ -f $OLD.before-infinality && ! -e $OLD ]]; then
+      mv "$OLD.before-infinality" "$OLD"; echo "Restored $OLD."
+    fi
+    gnome_restore
+    echo "Normal rendering from the next login on."
+    ;;
+  flatpak) shift; flatpak_cmd "$@" ;;
+  *) usage; [[ ${1:-} == -h || ${1:-} == --help ]] ;;
+esac

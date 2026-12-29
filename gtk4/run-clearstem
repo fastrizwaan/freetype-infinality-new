@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# run-clearstem [-m MODE] COMMAND...   run one GTK 4 program the Clearstem way
+# MODE: coretext (default), oled, accurate, retina, as in Clearstem's own tool
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+ft=$HOME/.local/lib/infinality
+mode=coretext
+if [[ ${1:-} == -m ]]; then mode=${2:?}; shift 2; fi
+[[ $# -gt 0 ]] || { echo "Usage: run-clearstem [-m coretext|oled|accurate|retina] COMMAND..." >&2; exit 1; }
+[[ -e $here/lib-clearstem/libgtk-4.so.1 ]] || { echo "run $here/build.sh clearstem first" >&2; exit 1; }
+[[ -e $ft/libfreetype.so.6 ]] || { echo "run $here/../install.sh first" >&2; exit 1; }
+want=$(<"$here/lib-clearstem/version"); have=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "gtk4.$(uname -m)")
+[[ $want == "$have" ]] || { echo "GTK was updated ($want -> $have): run $here/build.sh clearstem again" >&2; exit 1; }
+
+# the values of Clearstem's presets
+darken=1.0; params=500,325,1000,250,1667,200,2333,0
+case $mode in
+  coretext) gamma=linear:1.8,0.25 ;;
+  oled)     gamma=1.45,0.90 ;;
+  accurate) gamma=linear:srgb,0.0; darken=0 ;;
+  retina)   gamma=1.35,0.92; darken=0.6; params=500,250,1000,175,1667,125,2333,0 ;;
+  *) echo "unknown mode '$mode'" >&2; exit 1 ;;
+esac
+off=0; [[ $darken == 0 ]] && off=1
+props=
+for d in cff type1 t1cid autofitter truetype; do props+="$d:no-stem-darkening=$off "; done
+if [[ $off == 0 ]]; then
+  for d in cff autofitter truetype; do props+="$d:darkening-parameters=$params "; done
+fi
+unset INFINALITY_FT GTK_LCD_TEXT
+export FREETYPE_PROPERTIES=${props% } CLEARSTEM_MODE=$mode CLEARSTEM_DARKEN=$darken CLEARSTEM_GTK_GAMMA=$gamma
+
+if [[ $(gsettings get org.gnome.desktop.interface font-hinting 2>/dev/null) != "'none'" ]]; then
+  echo "Note: Clearstem is meant for hinting turned off, see README.md" >&2
+fi
+export LD_LIBRARY_PATH=$here/lib-clearstem:$ft${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+exec "$@"

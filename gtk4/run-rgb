@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# run-rgb [-s STYLE] COMMAND...   run one GTK 4 program with RGB text
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+style=infinality
+if [[ ${1:-} == -s ]]; then style=${2:?}; shift 2; fi
+[[ $# -gt 0 ]] || { echo "Usage: run-rgb [-s STYLE] COMMAND..." >&2; exit 1; }
+[[ -e $here/lib/libgtk-4.so.1 ]] || { echo "run $here/build.sh first" >&2; exit 1; }
+want=$(<"$here/lib/version"); have=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "gtk4.$(uname -m)")
+[[ $want == "$have" ]] || { echo "GTK was updated ($want -> $have): run $here/build.sh again" >&2; exit 1; }
+export GTK_LCD_TEXT=${GTK_LCD_TEXT:-rgb}
+LD_LIBRARY_PATH=$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} exec "$HOME/.local/bin/infinality" try "$style" "$@"

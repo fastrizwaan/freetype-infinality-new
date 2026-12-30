@@ -1,20 +1,23 @@
 # Better font rendering for FreeType 2.14
 
-Two looks for text on Fedora, including Silverblue:
+Better looking text on Fedora, including Silverblue. Two styles are recommended,
+both for light and dark mode:
 
-* **`macos`** (recommended): natural letter shapes with heavier strokes, for
-  light and dark mode. Uses the FreeType patch from
-  [Clearstem](https://github.com/aurora-silicon/clearstem).
-* **`infinality`**: the old Infinality look, with crisp strokes and RGB
-  smoothing, ported to FreeType 2.14.
+* **`linux`**: slight hinting, darker thin strokes and RGB smoothing. Letters stay
+  where they are. One of the Infinality styles, ported to FreeType 2.14.
+* **`macos`**: natural letter shapes with heavier strokes, in grayscale. Uses the
+  FreeType patch from [Clearstem](https://github.com/aurora-silicon/clearstem).
 
-![Stock, Infinality and macOS-like rendering](comparison.png)
+The classic **`infinality`** look and its other styles are included too.
+
+![Stock, infinality, linux and macos rendering in light and dark](comparison.png)
 
 **Status:** built on Fedora 45, x86_64, with FreeType 2.14.3. The styles have
 been tested per program. The installation for the whole system has only been
 checked with a dry run so far.
 
-* [Quick start](#quick-start)
+* [Quick start](#quick-start): install, choose a style, reboot, check
+* [Try it first](#try-it-first), without changing the system
 * [Commands](#commands)
 * [Styles](#styles)
 * [How it works](#how-it-works)
@@ -28,25 +31,72 @@ checked with a dry run so far.
 
 ## Quick start
 
-You need Fedora and `podman`.
+You need Fedora and `podman`. To test the styles before changing the system, see
+[Try it first](#try-it-first).
 
-### 1. Build, without changing the system
+### 1. Install
 
     git clone https://github.com/fastrizwaan/freetype-infinality-new
     cd freetype-infinality-new
+    ./install.sh --system
+
+This builds the packages in a container, installs the `infinality` command into
+`~/.local/bin` and replaces the system's FreeType package. It asks for your
+password. If it shows an error, don't go on with the next steps.
+
+### 2. Choose a style
+
+    ~/.local/bin/infinality style linux
+
+or
+
+    ~/.local/bin/infinality style macos
+
+This also sets the hinting that the style needs and remembers your previous
+settings.
+
+### 3. Reboot
+
+    systemctl reboot
+
+### 4. Check it
+
+    ~/.local/bin/infinality status
+
+Both style lines should show your style, and the system library should say
+`(patched)`. If not, see [Problems](#problems).
+
+### 5. Turn it on for Flatpak apps
+
+Flatpak apps have their own FreeType, so they need one more step:
+
+    ~/.local/bin/infinality flatpak on gnome     # all apps on the GNOME runtime
+    ~/.local/bin/infinality flatpak on APP       # or a single app
+
+Close and reopen the apps afterwards. More about this in
+[Flatpak apps](#flatpak-apps).
+
+### Changing the style later
+
+    infinality style macos
+
+Then log out and in again. If you use Flatpak apps, also repeat step 5.
+
+## Try it first
+
     ./install.sh
 
-This builds the packages in a container, puts the `infinality` command into
-`~/.local/bin` and a private copy of the library into `~/.local/lib/infinality`.
-It doesn't need root, and your programs look the same as before.
+Without `--system`, this only installs the `infinality` command and a private copy
+of the library in `~/.local/lib/infinality`. It doesn't need root, and your
+programs look the same as before.
 
-### 2. Try it with one program
+Close the program completely before each try. If it is still running, the command
+may only open another window of the old process.
 
-Close the program first. If it is still running, the command may only open
-another window of the old process.
+**`linux`, `infinality` and the other Infinality styles** need slight hinting,
+which is GNOME's default:
 
-**Infinality** works with GNOME's default hinting:
-
+    infinality try linux firefox
     infinality try infinality firefox
 
 **`macos`** needs hinting turned off, otherwise most fonts don't change at all.
@@ -62,16 +112,6 @@ and afterwards go back to GNOME's defaults:
     gsettings set org.gnome.desktop.interface font-rendering automatic
 
 To compare with normal rendering, use `infinality try off firefox`.
-
-### 3. Use it everywhere
-
-    ./install.sh --system
-    infinality style macos          # or: infinality style infinality
-    systemctl reboot
-
-`infinality style` sets the hinting by itself and remembers your previous
-settings. After the reboot, `infinality status` should show the style and
-`(patched)`.
 
 ## Commands
 
@@ -93,9 +133,9 @@ Log out and in again after `infinality style` or `infinality off`.
 
 | style         | look                                                          |
 |---------------|---------------------------------------------------------------|
+| `linux`       | darker than normal, letters stay where they are, RGB          |
 | `macos`       | natural shapes, heavier strokes, softer edges, grayscale      |
 | `infinality`  | crisp and even strokes with RGB, close to the 2013 look       |
-| `linux`       | darker than normal, letters stay where they are               |
 | `ultimate3`   | a light touch, close to normal rendering                      |
 | `shove`       | strokes always moved to whole pixels: sharpest, least natural |
 | `osx`         | *Infinality's* old imitation of macOS; not the same as `macos`|
@@ -105,15 +145,21 @@ strokes more or less, `ultimate1` to `ultimate5` differ in smoothing, and
 `ubuntu`, `ipad`, `classic`, `vanilla` and the `windows...` styles imitate other
 systems or do less.
 
-**Which one?** `macos` suits people who like natural letter shapes, and gets
-better the more pixels a screen has. `infinality` gives sharper text on ordinary
-1080p and 1440p screens.
+**Which one?** Start with `linux` or `macos`:
+
+* `linux` for text that stays sharp on ordinary 1080p and 1440p screens, with RGB
+  where the program can do it.
+* `macos` for the most natural letter shapes and heavier text. It gets better the
+  more pixels a screen has.
+* `infinality` if you want strokes to be moved onto the pixels. It is sharper than
+  `linux`, but changes the letters a little.
 
 ## How it works
 
 FreeType is the library that turns the outline of a letter into pixels. At small
 sizes a stroke is only about one pixel wide and rarely falls exactly onto the
-pixels, so it becomes gray and blurry. The two looks solve this in opposite ways:
+pixels, so it becomes gray and blurry. There are two opposite ways to solve this.
+`linux` lies in between: it works like `infinality`, but without moving strokes.
 
 | | `macos` | `infinality` |
 |---|---|---|
@@ -164,6 +210,13 @@ backgrounds, in GTK 4 and Cairo. This isn't part of the `macos` style; see
    case; the port does it because GTK 4 only uses grayscale.
 
 Italic, rotated and very large text is not aligned, since it would be distorted.
+
+### How `linux` differs from `infinality`
+
+`linux` does the same, except for step 3: vertical strokes are not moved or
+stretched, so the letters keep more of their shape and look a little softer. It
+darkens thin strokes as much as `infinality`. Its RGB filter is narrower, which
+can leave slightly more color at the edges, and there is no extra sharpening.
 
 ### How a style is switched on
 
@@ -226,7 +279,7 @@ security fixes, do not arrive by themselves.** When there is a new one:
     ./install.sh --remove                # then update and reboot
     ./build.sh
     ./install.sh --system
-    infinality style macos               # and 'flatpak on', if used
+    infinality style linux               # or macos; and 'flatpak on', if used
     systemctl reboot
 
 `build.sh` takes Fedora's source package for the installed version, adds the

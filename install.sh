@@ -63,11 +63,11 @@ if [[ ${1:-} == --system ]]; then
     args=("./${main[0]}")
     has_devel && args+=(--uninstall=freetype-devel --install="./${devel[0]}")
     sudo rpm-ostree override replace "${args[@]}"
-    echo "Now run 'infinality style macos' and reboot."
+    echo "Now run '~/.local/bin/infinality style linux' (or macos) and reboot."
   else
     pk=("./${main[0]}"); has_devel && pk+=("./${devel[0]}")
     sudo dnf -y install "${pk[@]}"
-    echo "Now run 'infinality style macos' and log in again."
+    echo "Now run '~/.local/bin/infinality style linux' (or macos) and log in again."
   fi
 else
   echo "Try it:   see README.md, or: infinality try infinality COMMAND"

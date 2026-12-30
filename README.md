@@ -188,11 +188,19 @@ brings it back.
 |---------------------------------------|---------|------------|-------------------------|
 | GTK 3 apps, Fedora's Firefox          | yes     | yes        | yes (Infinality styles) |
 | GTK 4 apps (Files, Settings, ...)     | yes     | yes        | no, GTK 4 can't do it   |
-| WebKitGTK pages                       | yes     | yes        | no                      |
+| WebKitGTK pages                       | yes     | yes        | see below               |
 | Flatpak apps                          | after [turning it on](#flatpak-apps) | same | depends on the app |
 | Chrome, Electron apps                 | no      | no         | they contain their own FreeType |
 
 Other programs work if they use the system's FreeType.
+
+WebKitGTK shows Infinality styles in grayscale by default. It uses RGB if GNOME's
+font rendering is set to manual, with hinting still on:
+
+    gsettings set org.gnome.desktop.interface font-rendering manual
+
+Firefox and WebKitGTK ignore Infinality styles while hinting is off, so go back to
+slight hinting when you switch from `macos` by hand.
 
 ## Flatpak apps
 
@@ -221,7 +229,7 @@ security fixes, do not arrive by themselves.** When there is a new one:
     infinality style macos               # and 'flatpak on', if used
     systemctl reboot
 
-`build.sh` takes Fedora's source package for the installed version, adds the two
+`build.sh` takes Fedora's source package for the installed version, adds the
 patches and builds it in a container.
 
 ## Removal
@@ -303,9 +311,10 @@ How much heavier 10 pt text got, compared with plain text without hinting:
 ## Technical notes
 
 * `patches/0001-infinality.patch` is the port, `patches/0002-clearstem.patch` is
-  Clearstem's FreeType patch, unchanged. For other distributions, apply both with
-  `-p1`. They also apply to FreeType 2.15.0 and compile, but rendering with it has
-  not been tested.
+  Clearstem's FreeType patch, unchanged. `patches/0003-darken-with-color-flag.patch`
+  is a small addition to it: without it, Firefox and WebKitGTK get no heavier
+  strokes. For other distributions, apply them in this order with `-p1`. They also
+  apply to FreeType 2.15.0, but rendering with it has not been tested.
 * fontconfig is not patched; the system's version is used.
 * The port was compared with the original patches on FreeType 2.10.1: most glyphs
   are identical, with the same spacing. One bug is fixed: strokes could move in

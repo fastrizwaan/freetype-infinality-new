@@ -44,8 +44,8 @@ def once(pattern, repl):
     if n != 1: sys.exit("spec file has an unexpected layout: " + pattern)
 once(r'^(Release:\s*[^%\s]+)', r'\1.inf1')
 last = [m.end() for m in re.finditer(r'^Patch\d+:.*$', s, re.M)][-1]
-s = s[:last] + "\n\nPatch9001: 0001-infinality.patch\nPatch9002: 0002-clearstem.patch" + s[last:]
-once(r'^%build\b', "%patch 9001 -p1\n%patch 9002 -p1\n\n%build")
+s = s[:last] + "\n\nPatch9001: 0001-infinality.patch\nPatch9002: 0002-clearstem.patch\nPatch9003: 0003-darken-with-color-flag.patch" + s[last:]
+once(r'^%build\b', "%patch 9001 -p1\n%patch 9002 -p1\n%patch 9003 -p1\n\n%build")
 open(p, 'w').write(s)
 EOF
 

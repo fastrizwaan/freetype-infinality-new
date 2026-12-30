@@ -2,7 +2,7 @@
 # infinality: choose the font rendering style
 set -euo pipefail
 
-STYLES="linux infinality ultimate1 ultimate2 ultimate3 ultimate4 ultimate5 classic nudge push shove
+STYLES="default linux infinality ultimate1 ultimate2 ultimate3 ultimate4 ultimate5 classic nudge push shove
         sharpened ubuntu osx ipad windowsxp windowsxplight windows7 windows7light vanilla custom"
 CONF=${XDG_CONFIG_HOME:-$HOME/.config}
 ENVD=$CONF/environment.d/10-infinality.conf
@@ -25,21 +25,33 @@ EOF
 die() { echo "infinality: $*" >&2; exit 1; }
 valid() { [[ $1 == macos || " $(echo $STYLES) " == *" $1 "* ]] || die "unknown style '$1' (see: infinality list)"; }
 
+SHARPEN=INFINALITY_FT_WINDOWS_STYLE_SHARPENING_STRENGTH  # only used by 'default'
+
 # the variables for a style, one per line
 vars() {
   if [[ $1 == macos ]]; then
     echo 'CLEARSTEM_DARKEN=1.0'
     echo 'FREETYPE_PROPERTIES=cff:no-stem-darkening=0'
+  elif [[ $1 == default ]]; then
+    # DEFAULT of the original infinality-settings.sh: 'infinality' with a bit
+    # more sharpening. The library has no style of this name.
+    echo 'INFINALITY_FT=infinality'
+    echo "$SHARPEN=10"
   else
     echo "INFINALITY_FT=$1"
   fi
 }
 
-current() {
-  [[ -f $ENVD ]] || { echo off; return; }
-  if grep -q '^CLEARSTEM_DARKEN' "$ENVD"; then echo macos
-  else sed -n 's/^INFINALITY_FT=//p' "$ENVD"; fi
+# the style that a list of variables (standard input) stands for
+style_of() {
+  local v s; v=$(cat)
+  s=$(sed -n 's/^INFINALITY_FT=//p' <<<"$v")
+  if grep -q '^CLEARSTEM_DARKEN=' <<<"$v"; then s=macos
+  elif [[ $s == infinality ]] && grep -q "^$SHARPEN=10$" <<<"$v"; then s=default; fi
+  echo "${s:-off}"
 }
+
+current() { if [[ -f $ENVD ]]; then style_of < "$ENVD"; else echo off; fi; }
 
 # GNOME's own font settings have priority in GTK apps, so 'macos' (unhinted
 # grayscale) has to change them; the previous values are kept and restored
@@ -84,7 +96,8 @@ for l in open(p).read().splitlines():
         if not v: continue
         l = 'filesystems=' + ';'.join(v) + ';'
     elif k == 'LD_LIBRARY_PATH' and v.split(':')[0] == lib: continue
-    elif k in ('INFINALITY_FT', 'CLEARSTEM_DARKEN'): continue
+    elif k in ('INFINALITY_FT', 'CLEARSTEM_DARKEN',
+               'INFINALITY_FT_WINDOWS_STYLE_SHARPENING_STRENGTH'): continue
     elif k == 'FREETYPE_PROPERTIES' and v == 'cff:no-stem-darkening=0': continue
     body.append(l)
 flush()
@@ -153,9 +166,7 @@ case ${1:-} in
   status)
     echo "style (from login on):  $(current)"
     env=$(systemctl --user show-environment 2>/dev/null || true)
-    now=$(sed -n 's/^INFINALITY_FT=//p' <<<"$env")
-    grep -q '^CLEARSTEM_DARKEN' <<<"$env" && now=macos
-    echo "style in this session:  ${now:-off}"
+    echo "style in this session:  $(style_of <<<"$env")"
     rel=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' freetype 2>/dev/null | head -1 || true)
     if [[ $rel == *.inf1* ]]; then echo "system library:         $rel (patched)"
     else echo "system library:         $rel (NOT patched; styles have no effect outside 'infinality try')"; fi
@@ -171,7 +182,7 @@ case ${1:-} in
     style=$2; shift 2
     [[ $style == off ]] || valid "$style"
     [[ -e $LIB/libfreetype.so.6 ]] || die "run ./install.sh first"
-    unset FREETYPE_PROPERTIES INFINALITY_FT CLEARSTEM_DARKEN
+    unset FREETYPE_PROPERTIES INFINALITY_FT CLEARSTEM_DARKEN $SHARPEN
     if [[ $style != off ]]; then while read -r v; do export "${v?}"; done < <(vars "$style"); fi
     export LD_LIBRARY_PATH=$LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
     exec "$@"

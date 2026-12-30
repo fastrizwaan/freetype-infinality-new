@@ -137,6 +137,7 @@ Log out and in again after `infinality style` or `infinality off`.
 | `linux`       | darker than normal, letters stay where they are, RGB          |
 | `macos`       | natural shapes, heavier strokes, softer edges, grayscale      |
 | `infinality`  | crisp and even strokes with RGB, close to the 2013 look       |
+| `default`     | the original `DEFAULT`: `infinality`, slightly sharper        |
 | `ultimate3`   | a light touch, close to normal rendering                      |
 | `shove`       | strokes always moved to whole pixels: sharpest, least natural |
 | `osx`         | *Infinality's* old imitation of macOS; not the same as `macos`|

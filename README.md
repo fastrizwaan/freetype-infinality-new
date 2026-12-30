@@ -70,7 +70,7 @@ Both style lines should show your style, and the system library should say
 
 Flatpak apps have their own FreeType, so they need one more step:
 
-    ~/.local/bin/infinality flatpak on gnome     # all apps on the GNOME runtime
+    ~/.local/bin/infinality flatpak on all       # all installed apps
     ~/.local/bin/infinality flatpak on APP       # or a single app
 
 Close and reopen the apps afterwards. More about this in
@@ -122,7 +122,8 @@ To compare with normal rendering, use `infinality try off firefox`.
 | `infinality try STYLE COMMAND...`      | run one program with a style, or with `off`     |
 | `infinality style STYLE`               | use a style from the next login on              |
 | `infinality off`                       | normal rendering, and your old settings back    |
-| `infinality flatpak on\|off APP...`    | the same for Flatpak apps                       |
+| `infinality flatpak on\|off all`       | the same for all installed Flatpak apps         |
+| `infinality flatpak on\|off APP...`    | the same for some Flatpak apps                  |
 | `./install.sh`                         | install the command and the private library      |
 | `./install.sh --system`                | also replace the system's FreeType package      |
 | `./install.sh --remove`                | undo everything                                 |
@@ -258,14 +259,19 @@ slight hinting when you switch from `macos` by hand.
 ## Flatpak apps
 
 They use the FreeType of their runtime, so the system package does not reach
-them. The library can be passed in for each app:
+them. The library can be passed in to all of them or to some:
 
+    infinality flatpak on all
+    infinality flatpak off all
     infinality flatpak on org.gnome.TextEditor
     infinality flatpak on gnome          # all apps on the GNOME runtime
     infinality flatpak off org.gnome.TextEditor
 
 Choose a style with `infinality style` first, and run `flatpak on` again after
-changing it. Apps whose runtime cannot load the library are skipped.
+changing it, or after installing new apps: `all` means the apps installed at that
+moment. Each app gets its own setting, because a single global one would also reach
+apps whose runtime cannot load the library, and would replace library paths that
+apps set themselves. Apps whose runtime cannot load the library are skipped.
 
 These apps then use this copy of FreeType instead of the one in their runtime,
 which is often newer. They also miss the runtime's FreeType fixes until you turn

@@ -16,8 +16,9 @@ Usage: infinality status                      show what is active
        infinality try STYLE COMMAND [ARG...]  run one program with a style
        infinality style STYLE                 use a style from the next login on
        infinality off                         back to normal rendering
-       infinality flatpak on|off APP...       same for Flatpak apps (IDs, or 'gnome'
-                                              for all apps that use the GNOME runtime)
+       infinality flatpak on|off all          same for all installed Flatpak apps
+       infinality flatpak on|off APP...       or only some (IDs, or 'gnome' for all
+                                              apps that use the GNOME runtime)
 EOF
 }
 
@@ -97,7 +98,12 @@ flatpak_cmd() {
   [[ $action == on || $action == off ]] && [[ $# -gt 0 ]] || { usage; exit 1; }
   local apps=() a style path args v
   for a in "$@"; do
-    if [[ $a == gnome ]]; then
+    if [[ $a == all && $action == on ]]; then
+      mapfile -t -O "${#apps[@]}" apps < <(flatpak list --app --columns=application | sort -u)
+    elif [[ $a == all ]]; then  # whatever is on, also apps uninstalled since
+      mapfile -t -O "${#apps[@]}" apps < <(grep -ls "^LD_LIBRARY_PATH=$LIB" \
+        "$HOME"/.local/share/flatpak/overrides/* | xargs -r -d '\n' -n1 basename)
+    elif [[ $a == gnome ]]; then
       mapfile -t -O "${#apps[@]}" apps < <(flatpak list --app --columns=application,runtime |
         awk -F'\t' '$2 ~ /^org\.gnome\.Platform\// { print $1 }' | sort -u)
     else apps+=("$a"); fi
@@ -107,23 +113,33 @@ flatpak_cmd() {
     [[ -e $LIB/libfreetype.so.6 ]] || die "run ./install.sh first"
     [[ $style != off ]] || die "choose a style first: infinality style macos"
   fi
-  local rt out; declare -A probe
+  local rt out bad ref list=; declare -A probe
+  [[ $action == off ]] || list=$(flatpak list --app --columns=application,branch,runtime)
   for a in "${apps[@]}"; do
     if [[ $action == on ]]; then
+      ref=$(awk -F'\t' -v a="$a" '$1 == a { print a "//" $2; exit }' <<<"$list")
+      [[ -n $ref ]] || { echo "$a: skipped, not installed"; continue; }
       # an app must never get a library that its runtime cannot load
-      rt=$(flatpak info --show-runtime "$a" 2>/dev/null || true)
-      [[ -n $rt ]] || { echo "$a: skipped, not installed"; continue; }
-      if [[ -z ${probe[$rt]:-} ]]; then
-        if out=$(flatpak run --filesystem="$LIB:ro" --env=LD_BIND_NOW=1 \
-                   --env=LD_PRELOAD="$LIB/libfreetype.so.6" --command=true "$rt" 2>&1) && [[ -z $out ]]
-        then probe[$rt]=ok; else probe[$rt]=bad; fi
-      fi
-      [[ ${probe[$rt]} == ok ]] || { echo "$a: skipped, $rt cannot load the library"; continue; }
+      # (several branches can be installed; the override applies to all of them)
+      bad=
+      while read -r rt; do
+        [[ -n $rt ]] || continue
+        if [[ -z ${probe[$rt]:-} ]]; then
+          if out=$(flatpak run --filesystem="$LIB:ro" --env=LD_BIND_NOW=1 \
+                     --env=LD_PRELOAD="$LIB/libfreetype.so.6" --command=true "$rt" 2>&1 </dev/null) && [[ -z $out ]]
+          then probe[$rt]=ok; else probe[$rt]=bad; fi
+        fi
+        [[ ${probe[$rt]} == ok ]] || bad=$rt
+      done < <(awk -F'\t' -v a="$a" '$1 == a { print $3 }' <<<"$list")
+      [[ -z $bad ]] || { echo "$a: skipped, $bad cannot load the library"; continue; }
     fi
     fp_clean "$HOME/.local/share/flatpak/overrides/$a"
     if [[ $action == on ]]; then
+      if grep -qs '^LD_LIBRARY_PATH=' "$HOME/.local/share/flatpak/overrides/$a"; then
+        echo "$a: skipped, you have set your own LD_LIBRARY_PATH for it"; continue
+      fi
       # keep a library path that the app itself sets
-      path=$(flatpak info --show-metadata "$a" 2>/dev/null | sed -n 's/^LD_LIBRARY_PATH=//p' | head -1 || true)
+      path=$(flatpak info --show-metadata "$ref" 2>/dev/null | sed -n 's/^LD_LIBRARY_PATH=//p' | head -1 || true)
       args=(--filesystem="$LIB:ro" --env=LD_LIBRARY_PATH="$LIB${path:+:$path}")
       while read -r v; do args+=(--env="$v"); done < <(vars "$style")
       flatpak override --user "${args[@]}" "$a"
